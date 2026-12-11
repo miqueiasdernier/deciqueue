@@ -33,8 +33,10 @@ https://<relay>/c/<mailbox>#k=<key>&p=<pairing>
 The person pastes the link into the client. The client claims the mailbox
 with `p` (§6.2), receives its own relay token, and sends `hello` (§4.1).
 The app shows "<client name> wants to connect. Accept?". Until the person
-accepts, the app ignores every other message; if they decline, the app
-deletes the mailbox. A link pairs one client: every client gets its own link.
+accepts, the app shows nothing else from that client: it keeps the other
+messages and applies them, in order, once accepted. If they decline, the
+app deletes the mailbox, and the client gets `404` from then on (§6.5).
+The same happens when the person later disconnects the client. A link pairs one client: every client gets its own link.
 
 A client must accept only `https` relays, except on loopback (tests).
 
