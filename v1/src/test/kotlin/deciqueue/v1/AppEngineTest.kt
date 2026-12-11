@@ -162,4 +162,29 @@ class AppEngineTest {
         threads.forEach { it.join() }
         assertEquals(1, client.actions().count { it.action == Actions.PRESENTED })
     }
+
+    @Test
+    fun `the push endpoint reaches every mailbox once and the relay wakes the app`() {
+        val (c, client) = paired()
+        app.setPush("http://127.0.0.1:9/wake")
+        val second = app.newConnection(server.url)
+        assertEquals(setOf(c.id, second.id), app.state().pushRegistered.keys)
+        app.registerPush() // nothing new to tell
+        client.send(Type.CARD, Card.serializer(), card("z"))
+        Thread.sleep(300)
+        assertEquals(listOf("http://127.0.0.1:9/wake"), server.pushes)
+    }
+
+    @Test
+    fun `a card waiting for context leaves the desk before the client's next queue`() {
+        val (c, client) = paired()
+        app.accept(c.id)
+        app.act(c.id, Action(cardId = "b", action = Actions.REQUEST_CONTEXT, text = "Which one?", version = 1))
+        val op = client.actions().single().opId
+        // The result arrives alone, with the new version; the queue still lists b.
+        client.send(Type.RESULT, Result.serializer(), Result(op, true, card = card("b", version = 2, status = States.AWAITING_CONTEXT)))
+        app.sync(c.id)
+        assertEquals("a", app.connection(c.id)!!.desk?.id)
+        assertEquals(listOf("a"), app.connection(c.id)!!.ordered.map { it.id })
+    }
 }

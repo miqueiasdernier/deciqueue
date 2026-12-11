@@ -54,12 +54,14 @@ data class AppConnection(
     val ordered: List<Card>
         get() {
             val order = queue?.order ?: cards.values.filterNot { it.finished }.map { it.id }
-            return order.mapNotNull { cards[it] }.filterNot { it.finished || it.id in hidden }
+            // A card known to be snoozed or waiting for context stays off the desk
+            // even while the client's next queue is on its way.
+            return order.mapNotNull { cards[it] }.filter { (it.status == States.OPEN || it.status == States.ON_DESK) && it.id !in hidden }
         }
 
     /** The card for the desk now: the client's choice when it has one (§4.4). */
     val desk: Card?
-        get() = queue?.onDesk?.let { cards[it] }?.takeUnless { it.finished || it.id in hidden } ?: ordered.firstOrNull()
+        get() = queue?.onDesk?.let { id -> ordered.firstOrNull { it.id == id } } ?: ordered.firstOrNull()
 }
 
 /** An action queued for a connection: kept until it reached the relay. */
@@ -89,6 +91,10 @@ data class AppState(
     /** Actions already on the relay, by op_id, waiting for their result. */
     val awaiting: Map<String, Action> = emptyMap(),
     val notices: List<Notice> = emptyList(),
+    /** Where the relays wake this app (a UnifiedPush endpoint), or null. */
+    @SerialName("push_endpoint") val pushEndpoint: String? = null,
+    /** The endpoint each connection's mailbox knows, by connection id. */
+    @SerialName("push_registered") val pushRegistered: Map<String, String> = emptyMap(),
 )
 
 /** Where the app keeps its state (a private, encrypted file on Android; memory in tests). */
@@ -149,7 +155,33 @@ class AppEngine(
             pairing = pairing, pairingExpiresAt = created.pairingExpiresAt,
         )
         update { it.copy(connections = it.connections + connection) }
+        registerPush()
         return connection
+    }
+
+    /**
+     * Sets where the relays wake this app (null: nowhere) and tells every
+     * live mailbox that does not know it yet. A mailbox the relay cannot be
+     * reached for is retried on the next call.
+     */
+    fun setPush(endpoint: String?) {
+        update { it.copy(pushEndpoint = endpoint) }
+        registerPush()
+    }
+
+    /** Tells each live mailbox the current push endpoint, once. */
+    fun registerPush() {
+        val s = state()
+        val endpoint = s.pushEndpoint ?: return
+        for (c in s.connections) {
+            if (c.status == ConnectionStatus.ENDED || s.pushRegistered[c.id] == endpoint) continue
+            try {
+                relayFor(c.relay).setPush(c.mailbox, c.appToken, endpoint)
+                update { it.copy(pushRegistered = it.pushRegistered + (c.id to endpoint)) }
+            } catch (e: IOException) {
+                // Next time: the relay is down, or refuses this endpoint.
+            }
+        }
     }
 
     /** The person accepted the client: the held messages are applied in order. */
@@ -173,6 +205,7 @@ class AppEngine(
                 connections = s.connections.filterNot { it.id == id },
                 outbox = s.outbox.filterNot { it.connectionId == id },
                 notices = s.notices.filterNot { it.connectionId == id },
+                pushRegistered = s.pushRegistered - id,
             )
         }
     }

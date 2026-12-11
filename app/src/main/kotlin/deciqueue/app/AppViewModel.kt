@@ -68,7 +68,7 @@ data class UiState(
 
 class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val prefs = Prefs(app)
-    private val engine = AppEngine(SealedStateStore(app))
+    private val engine = (app as DeciQueueApp).engine
     private val _state = MutableStateFlow(UiState(app = engine.state(), relay = prefs.relay))
     val state: StateFlow<UiState> = _state
     private val loops = mutableMapOf<String, Job>()
@@ -84,11 +84,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** While the app is on screen, every live connection keeps a long poll open on its mailbox. */
     fun onStart() {
         started = true
+        DeciQueueApp.visible = true
+        Notifier.markSeen(getApplication(), engine)
         ensureLoops(engine.state())
     }
 
     fun onStop() {
         started = false
+        DeciQueueApp.visible = false
+        Notifier.markSeen(getApplication(), engine)
         synchronized(loops) {
             loops.values.forEach { it.cancel() }
             loops.clear()
@@ -127,6 +131,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun showLink(id: String) = _state.update { it.copy(showing = id) }
+
+    /** Which way the app is woken while closed, for the Connections screen. */
+    fun pushStatus(): String {
+        val distributor = Push.distributor(getApplication())
+        return if (distributor != null && engine.state().pushEndpoint != null) "Aviso com o app fechado: na hora, pelo distribuidor $distributor."
+        else "Aviso com o app fechado: a cada 15 minutos. Para receber na hora, instale um distribuidor UnifiedPush (por exemplo, o ntfy) e abra o app de novo."
+    }
 
     fun closeLink() = _state.update { it.copy(showing = null) }
 

@@ -1,6 +1,11 @@
 package deciqueue.app
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -62,6 +67,7 @@ import deciqueue.v1.States
 
 class MainActivity : ComponentActivity() {
     private val vm: AppViewModel by viewModels()
+    private val askNotifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
     @OptIn(ExperimentalComposeUiApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -73,6 +79,12 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+        // Notifications (Android 13+) and the wake-up path while closed.
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        Push.start(this)
     }
 
     override fun onStart() {
@@ -228,6 +240,7 @@ fun ConnectionsScreen(state: UiState, vm: AppViewModel) {
             label = { Text("Relé") }, placeholder = { Text("https://relé.exemplo.com") }, singleLine = true,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false))
         Text("O relé só guarda mensagens cifradas; ele não consegue ler os cards.", style = MaterialTheme.typography.bodySmall)
+        Text(remember(state.app.pushEndpoint) { vm.pushStatus() }, Modifier.testTag("push-status"), style = MaterialTheme.typography.bodySmall)
         Button(onClick = { vm.newConnection(relay) }, enabled = relay.isNotBlank() && !state.busy, modifier = Modifier.testTag("new-connection")) {
             Text("Criar link de conexão")
         }
