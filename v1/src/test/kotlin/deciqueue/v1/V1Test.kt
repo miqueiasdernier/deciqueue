@@ -109,4 +109,26 @@ class RelayTest {
         relay.delete(link.mailbox, client.token)
         assertEquals(404, assertFailsWith<RelayException> { app.receive(0) }.status)
     }
+
+    @Test
+    fun `mailboxes and unread messages survive a restart of the relay`() {
+        val file = kotlin.io.path.createTempFile("relay", ".db").toFile().also { it.deleteOnExit() }
+        val first = RelayServer(database = file.path).start()
+        val r1 = RelayClient(first.url)
+        val (key, pairing) = ConnectionLink.newSecrets()
+        val created = r1.create(ConnectionLink(first.url, "placeholder00", key, pairing).pairingHash)
+        val claimed = r1.claim(created.mailbox, pairing)
+        MailboxSide(r1, created.mailbox, key, claimed.clientToken, Seal.TO_CLIENT)
+            .send(Envelope.of(Type.HELLO, Hello.serializer(), Hello("Kept")))
+        first.stop()
+
+        val second = RelayServer(database = file.path).start()
+        try {
+            val app = MailboxSide(RelayClient(second.url), created.mailbox, key, created.appToken, Seal.TO_APP)
+            assertEquals("Kept", app.receive(0).first.single().bodyAs(Hello.serializer()).name)
+            assertEquals(410, assertFailsWith<RelayException> { RelayClient(second.url).claim(created.mailbox, pairing) }.status)
+        } finally {
+            second.stop()
+        }
+    }
 }

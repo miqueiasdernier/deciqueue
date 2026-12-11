@@ -1,0 +1,20 @@
+# systemd user unit for the DeciQueue relay.
+# Install: relay/deploy/install.sh, then
+#   systemctl --user enable --now deciqueue-relay
+# Keep it running without a login session: loginctl enable-linger "$USER"
+[Unit]
+Description=DeciQueue relay
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+EnvironmentFile=%h/.config/deciqueue-relay/relay.env
+ExecStart=%h/.local/share/deciqueue-relay/bin/relay
+Restart=on-failure
+RestartSec=5
+# The relay keeps only encrypted messages; it needs no access beyond its database.
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=default.target

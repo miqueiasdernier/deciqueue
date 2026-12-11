@@ -1,0 +1,20 @@
+# Reverse proxy in front of the relay. TLS comes from certbot (certbot --nginx -d relay.example.com).
+server {
+    listen 443 ssl;
+    server_name relay.example.com;
+
+    # Encrypted messages are at most 64 KB; leave room for JSON framing.
+    client_max_body_size 128k;
+
+    location / {
+        # The address where the relay listens (RELAY_BIND:RELAY_PORT), over the tunnel.
+        proxy_pass http://192.0.2.10:8795;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        # Reads wait up to 25 s for a message (long poll).
+        proxy_read_timeout 60s;
+        proxy_buffering off;
+    }
+}

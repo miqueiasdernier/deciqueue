@@ -14,25 +14,35 @@ import java.net.InetSocketAddress
 import java.net.URI
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.sql.Connection
+import java.sql.DriverManager
 import java.time.Duration
 import java.time.Instant
 import java.util.Base64
 import java.util.concurrent.Executors
 
 /**
- * Reference relay (contract §6), in memory. It backs the tests and local
- * development; the production relay implements the same API.
+ * The DeciQueue relay (contract §6): mailboxes of encrypted messages between
+ * the app and a client. It keeps them in SQLite ([database] is a file path,
+ * or ":memory:" for tests), never sees a message key, and wakes the app by
+ * posting a body-less request to its push endpoint.
+ *
+ * Behind a reverse proxy, set [trustedProxy] to the proxy's address so the
+ * per-address limit on new mailboxes uses X-Forwarded-For.
  */
 class RelayServer(
     port: Int = 0,
     host: String = "127.0.0.1",
+    database: String = ":memory:",
+    private val trustedProxy: String? = null,
     private val clock: () -> Instant = Instant::now,
 ) {
     private val server = HttpServer.create(InetSocketAddress(host, port), 0)
     private val lock = Object()
     private val random = SecureRandom()
-    private val mailboxes = mutableMapOf<String, Mailbox>()
+    private val db: Connection = DriverManager.getConnection("jdbc:sqlite:$database")
     private val pushPool = Executors.newSingleThreadExecutor { Thread(it, "relay-push").apply { isDaemon = true } }
+    private val creations = mutableMapOf<String, ArrayDeque<Instant>>()
 
     /** Wake-ups posted to push endpoints, for tests. */
     val pushes = mutableListOf<String>()
@@ -40,33 +50,43 @@ class RelayServer(
     val port: Int get() = server.address.port
     val url: String get() = "http://127.0.0.1:$port"
 
-    private class Mailbox(val id: String, val pairingHash: String, val pairingExpires: Instant, val appToken: String) {
-        var clientToken: String? = null
-        val queues = mapOf(TO_APP to Direction(), TO_CLIENT to Direction())
-        var pushEndpoint: String? = null
-        var lastPush: Instant = Instant.EPOCH
-    }
-
-    private class Direction {
-        var nextSeq = 1L
-        val messages = ArrayDeque<Triple<Long, String, Instant>>()
-    }
-
     private class Fail(val status: Int, val code: String, message: String) : Exception(message)
 
+    private data class Box(
+        val id: String, val pairingHash: String, val pairingExpires: Long, val appToken: String,
+        val clientToken: String?, val pushEndpoint: String?, val lastPush: Long, val created: Long,
+    )
+
     init {
+        db.createStatement().use { st ->
+            st.execute("PRAGMA journal_mode=WAL")
+            st.execute("PRAGMA busy_timeout=5000")
+            st.execute("""CREATE TABLE IF NOT EXISTS mailboxes (
+                id TEXT PRIMARY KEY, pairing_hash TEXT NOT NULL, pairing_expires INTEGER NOT NULL,
+                app_token TEXT NOT NULL, client_token TEXT, push_endpoint TEXT, last_push INTEGER NOT NULL DEFAULT 0,
+                next_to_app INTEGER NOT NULL DEFAULT 1, next_to_client INTEGER NOT NULL DEFAULT 1,
+                created INTEGER NOT NULL)""")
+            st.execute("""CREATE TABLE IF NOT EXISTS messages (
+                mailbox TEXT NOT NULL, direction TEXT NOT NULL, seq INTEGER NOT NULL, data TEXT NOT NULL, at INTEGER NOT NULL,
+                PRIMARY KEY (mailbox, direction, seq))""")
+            st.execute("CREATE INDEX IF NOT EXISTS messages_at ON messages(at)")
+        }
         server.executor = Executors.newCachedThreadPool { Thread(it, "relay").apply { isDaemon = true } }
         server.createContext("/") { handle(it) }
     }
 
     fun start(): RelayServer = apply { server.start() }
-    fun stop() = server.stop(0)
+    fun stop() {
+        server.stop(0)
+        synchronized(lock) { db.close() }
+    }
 
     private fun handle(ex: HttpExchange) {
         try {
             val parts = ex.requestURI.path.trim('/').split('/')
             val m = ex.requestMethod
             when {
+                m == "GET" && parts == listOf("health") -> json(ex, 200, buildJsonObject { put("ok", true) })
                 m == "POST" && parts == listOf("v1", "mailboxes") -> create(ex)
                 parts.size >= 3 && parts[0] == "v1" && parts[1] == "mailboxes" -> {
                     val id = parts[2]
@@ -86,50 +106,84 @@ class RelayServer(
                 else -> throw Fail(404, "not_found", "no route")
             }
         } catch (e: Fail) {
-            json(ex, e.status, buildJsonObject { put("error", buildJsonObject { put("code", e.code); put("message", e.message ?: "") }) })
+            error(ex, e.status, e.code, e.message ?: "")
         } catch (e: kotlinx.serialization.SerializationException) {
-            json(ex, 400, buildJsonObject { put("error", buildJsonObject { put("code", "invalid_request"); put("message", "invalid JSON") }) })
+            error(ex, 400, "invalid_request", "invalid JSON")
         } catch (e: IllegalArgumentException) {
-            json(ex, 400, buildJsonObject { put("error", buildJsonObject { put("code", "invalid_request"); put("message", e.message ?: "") }) })
+            error(ex, 400, "invalid_request", e.message ?: "")
         } catch (e: java.io.IOException) {
             // client went away
+        } catch (e: Exception) {
+            runCatching { error(ex, 500, "internal", "internal error") }
         } finally {
             ex.close()
         }
+    }
+
+    private fun box(id: String): Box? = db.prepareStatement(
+        "SELECT id, pairing_hash, pairing_expires, app_token, client_token, push_endpoint, last_push, created FROM mailboxes WHERE id = ?",
+    ).use { st ->
+        st.setString(1, id)
+        st.executeQuery().use { rs ->
+            if (!rs.next()) null else Box(rs.getString(1), rs.getString(2), rs.getLong(3), rs.getString(4),
+                rs.getString(5), rs.getString(6), rs.getLong(7), rs.getLong(8))
+        }
+    }
+
+    private fun exec(sql: String, vararg args: Any?): Int = db.prepareStatement(sql).use { st ->
+        args.forEachIndexed { i, a -> st.setObject(i + 1, a) }
+        st.executeUpdate()
     }
 
     private fun create(ex: HttpExchange) {
         val pairingHash = body(ex)["pairing_hash"]?.jsonPrimitive?.content
         require(!pairingHash.isNullOrBlank() && pairingHash.length <= 64) { "pairing_hash is required" }
         val token = secret()
-        val box = synchronized(lock) {
+        val id = secret(16)
+        val now = clock()
+        synchronized(lock) {
             prune()
-            if (mailboxes.size >= MAX_MAILBOXES) throw Fail(429, "too_many_mailboxes", "relay is full")
-            Mailbox(secret(16), pairingHash, clock().plus(PAIRING_TTL), hash(token)).also { mailboxes[it.id] = it }
+            limitCreation(ex, now)
+            val count = db.createStatement().use { it.executeQuery("SELECT COUNT(*) FROM mailboxes").use { rs -> rs.next(); rs.getInt(1) } }
+            if (count >= MAX_MAILBOXES) throw Fail(429, "too_many_mailboxes", "relay is full")
+            exec("INSERT INTO mailboxes (id, pairing_hash, pairing_expires, app_token, created) VALUES (?, ?, ?, ?, ?)",
+                id, pairingHash, now.plus(PAIRING_TTL).toEpochMilli(), hash(token), now.toEpochMilli())
         }
         json(ex, 201, buildJsonObject {
-            put("mailbox", box.id); put("app_token", token); put("pairing_expires_at", box.pairingExpires.toString())
+            put("mailbox", id); put("app_token", token); put("pairing_expires_at", now.plus(PAIRING_TTL).toString())
         })
+    }
+
+    /** At most [CREATE_PER_HOUR] new mailboxes per address per hour. */
+    private fun limitCreation(ex: HttpExchange, now: Instant) {
+        val peer = ex.remoteAddress.address.hostAddress
+        val forwarded = ex.requestHeaders.getFirst("X-Forwarded-For")?.substringBefore(',')?.trim()
+        val address = if (trustedProxy != null && peer == trustedProxy && !forwarded.isNullOrBlank()) forwarded else peer
+        val recent = creations.getOrPut(address) { ArrayDeque() }
+        while (recent.isNotEmpty() && recent.first().isBefore(now.minus(Duration.ofHours(1)))) recent.removeFirst()
+        if (recent.size >= CREATE_PER_HOUR) throw Fail(429, "too_many_requests", "too many new connections; try again later")
+        recent.addLast(now)
     }
 
     private fun claim(ex: HttpExchange, id: String) {
         val pairing = body(ex)["pairing"]?.jsonPrimitive?.content ?: throw Fail(400, "invalid_request", "pairing is required")
         val token = secret()
         synchronized(lock) {
-            val box = mailboxes[id] ?: throw Fail(404, "not_found", "unknown mailbox")
-            if (box.clientToken != null || clock().isAfter(box.pairingExpires)) throw Fail(410, "pairing_used", "pairing code used or expired")
+            val box = box(id) ?: throw Fail(404, "not_found", "unknown mailbox")
+            if (box.clientToken != null || clock().toEpochMilli() > box.pairingExpires) throw Fail(410, "pairing_used", "pairing code used or expired")
             val given = Base64.getUrlEncoder().withoutPadding().encodeToString(sha256(pairing.toByteArray()))
             if (!MessageDigest.isEqual(given.toByteArray(), box.pairingHash.toByteArray())) throw Fail(403, "wrong_pairing", "wrong pairing code")
-            box.clientToken = hash(token)
+            exec("UPDATE mailboxes SET client_token = ? WHERE id = ? AND client_token IS NULL", hash(token), id)
         }
         json(ex, 201, buildJsonObject { put("client_token", token) })
     }
 
     /** The app writes to-client and reads to-app; the client the other way. */
-    private fun authorize(ex: HttpExchange, box: Mailbox, direction: String, writing: Boolean) {
+    private fun authorize(ex: HttpExchange, box: Box, direction: String, writing: Boolean) {
         val token = bearer(ex) ?: throw Fail(401, "unauthenticated", "token required")
-        val isApp = MessageDigest.isEqual(hash(token).toByteArray(), box.appToken.toByteArray())
-        val isClient = box.clientToken?.let { MessageDigest.isEqual(hash(token).toByteArray(), it.toByteArray()) } == true
+        val h = hash(token).toByteArray()
+        val isApp = MessageDigest.isEqual(h, box.appToken.toByteArray())
+        val isClient = box.clientToken?.let { MessageDigest.isEqual(h, it.toByteArray()) } == true
         if (!isApp && !isClient) throw Fail(401, "unauthenticated", "unknown token")
         val appSide = (direction == TO_CLIENT) == writing
         if (appSide != isApp) throw Fail(403, "forbidden", "wrong side for $direction")
@@ -140,14 +194,30 @@ class RelayServer(
         if (data.length > MAX_MESSAGE) throw Fail(413, "too_large", "message too large")
         var wake: String? = null
         val seq = synchronized(lock) {
-            val box = mailboxes[id] ?: throw Fail(404, "not_found", "unknown mailbox")
+            val box = box(id) ?: throw Fail(404, "not_found", "unknown mailbox")
             authorize(ex, box, direction, writing = true)
-            val q = box.queues.getValue(direction)
-            if (q.messages.size >= MAX_PENDING) throw Fail(429, "mailbox_full", "too many unread messages")
-            val seq = q.nextSeq++
-            q.messages.addLast(Triple(seq, data, clock()))
-            if (direction == TO_APP && box.pushEndpoint != null && Duration.between(box.lastPush, clock()) >= PUSH_INTERVAL) {
-                box.lastPush = clock(); wake = box.pushEndpoint
+            val pending = db.prepareStatement("SELECT COUNT(*) FROM messages WHERE mailbox = ? AND direction = ?").use { st ->
+                st.setString(1, id); st.setString(2, direction); st.executeQuery().use { rs -> rs.next(); rs.getInt(1) }
+            }
+            if (pending >= MAX_PENDING) throw Fail(429, "mailbox_full", "too many unread messages")
+            val column = if (direction == TO_APP) "next_to_app" else "next_to_client"
+            val seq = db.prepareStatement("SELECT $column FROM mailboxes WHERE id = ?").use { st ->
+                st.setString(1, id); st.executeQuery().use { rs -> rs.next(); rs.getLong(1) }
+            }
+            val now = clock().toEpochMilli()
+            db.autoCommit = false
+            try {
+                exec("INSERT INTO messages (mailbox, direction, seq, data, at) VALUES (?, ?, ?, ?, ?)", id, direction, seq, data, now)
+                exec("UPDATE mailboxes SET $column = ? WHERE id = ?", seq + 1, id)
+                if (direction == TO_APP && box.pushEndpoint != null && now - box.lastPush >= PUSH_INTERVAL.toMillis()) {
+                    exec("UPDATE mailboxes SET last_push = ? WHERE id = ?", now, id)
+                    wake = box.pushEndpoint
+                }
+                db.commit()
+            } catch (e: Exception) {
+                db.rollback(); throw e
+            } finally {
+                db.autoCommit = true
             }
             lock.notifyAll()
             seq
@@ -162,14 +232,24 @@ class RelayServer(
         val wait = (q["wait"]?.toIntOrNull() ?: 0).coerceIn(0, 25)
         val deadline = System.currentTimeMillis() + wait * 1000L
         val page = synchronized(lock) {
-            var result: Pair<List<Triple<Long, String, Instant>>, Long>? = null
+            var result: Pair<List<Pair<Long, String>>, Long>? = null
             while (result == null) {
-                val box = mailboxes[id] ?: throw Fail(404, "not_found", "unknown mailbox")
+                val box = box(id) ?: throw Fail(404, "not_found", "unknown mailbox")
                 authorize(ex, box, direction, writing = false)
-                val d = box.queues.getValue(direction)
-                val msgs = d.messages.filter { it.first > after }.take(PAGE)
+                val msgs = db.prepareStatement("SELECT seq, data FROM messages WHERE mailbox = ? AND direction = ? AND seq > ? ORDER BY seq LIMIT $PAGE").use { st ->
+                    st.setString(1, id); st.setString(2, direction); st.setLong(3, after)
+                    st.executeQuery().use { rs -> buildList { while (rs.next()) add(rs.getLong(1) to rs.getString(2)) } }
+                }
                 val left = deadline - System.currentTimeMillis()
-                if (msgs.isNotEmpty() || left <= 0) result = msgs to (d.nextSeq - 1) else lock.wait(left)
+                if (msgs.isNotEmpty() || left <= 0) {
+                    val column = if (direction == TO_APP) "next_to_app" else "next_to_client"
+                    val last = db.prepareStatement("SELECT $column FROM mailboxes WHERE id = ?").use { st ->
+                        st.setString(1, id); st.executeQuery().use { rs -> rs.next(); rs.getLong(1) - 1 }
+                    }
+                    result = msgs to last
+                } else {
+                    lock.wait(left)
+                }
             }
             result
         }
@@ -182,9 +262,9 @@ class RelayServer(
     private fun ack(ex: HttpExchange, id: String, direction: String) {
         val through = query(ex)["through"]?.toLongOrNull() ?: throw Fail(400, "invalid_request", "through is required")
         synchronized(lock) {
-            val box = mailboxes[id] ?: throw Fail(404, "not_found", "unknown mailbox")
+            val box = box(id) ?: throw Fail(404, "not_found", "unknown mailbox")
             authorize(ex, box, direction, writing = false)
-            box.queues.getValue(direction).messages.removeAll { it.first <= through }
+            exec("DELETE FROM messages WHERE mailbox = ? AND direction = ? AND seq <= ?", id, direction, through)
         }
         ex.sendResponseHeaders(204, -1)
     }
@@ -196,20 +276,21 @@ class RelayServer(
             throw Fail(422, "invalid_value", "endpoint must be https")
         }
         synchronized(lock) {
-            val box = mailboxes[id] ?: throw Fail(404, "not_found", "unknown mailbox")
+            val box = box(id) ?: throw Fail(404, "not_found", "unknown mailbox")
             authorize(ex, box, TO_APP, writing = false)
-            box.pushEndpoint = endpoint
+            exec("UPDATE mailboxes SET push_endpoint = ? WHERE id = ?", endpoint, id)
         }
         ex.sendResponseHeaders(204, -1)
     }
 
     private fun deleteMailbox(ex: HttpExchange, id: String) {
         synchronized(lock) {
-            val box = mailboxes[id] ?: throw Fail(404, "not_found", "unknown mailbox")
+            val box = box(id) ?: throw Fail(404, "not_found", "unknown mailbox")
             val token = bearer(ex) ?: throw Fail(401, "unauthenticated", "token required")
             val h = hash(token)
             if (h != box.appToken && h != box.clientToken) throw Fail(401, "unauthenticated", "unknown token")
-            mailboxes.remove(id)
+            exec("DELETE FROM messages WHERE mailbox = ?", id)
+            exec("DELETE FROM mailboxes WHERE id = ?", id)
             lock.notifyAll()
         }
         ex.sendResponseHeaders(204, -1)
@@ -230,8 +311,8 @@ class RelayServer(
     /** Drops unclaimed mailboxes a day after their pairing expired, and messages kept too long. */
     private fun prune() {
         val now = clock()
-        mailboxes.values.removeIf { it.clientToken == null && now.isAfter(it.pairingExpires.plus(Duration.ofDays(1))) }
-        mailboxes.values.forEach { box -> box.queues.values.forEach { d -> d.messages.removeIf { now.isAfter(it.third.plus(RETENTION)) } } }
+        exec("DELETE FROM messages WHERE at < ?", now.minus(RETENTION).toEpochMilli())
+        exec("DELETE FROM mailboxes WHERE client_token IS NULL AND pairing_expires < ?", now.minus(Duration.ofDays(1)).toEpochMilli())
     }
 
     private fun body(ex: HttpExchange): JsonObject {
@@ -244,6 +325,9 @@ class RelayServer(
 
     private fun bearer(ex: HttpExchange): String? =
         ex.requestHeaders.getFirst("Authorization")?.takeIf { it.startsWith("Bearer ") }?.removePrefix("Bearer ")?.trim()
+
+    private fun error(ex: HttpExchange, status: Int, code: String, message: String) =
+        json(ex, status, buildJsonObject { put("error", buildJsonObject { put("code", code); put("message", message) }) })
 
     private fun json(ex: HttpExchange, status: Int, body: JsonObject) {
         val bytes = body.toString().toByteArray()
@@ -262,6 +346,7 @@ class RelayServer(
         const val MAX_MESSAGE = 64 * 1024
         const val MAX_PENDING = 2000
         const val MAX_MAILBOXES = 10_000
+        const val CREATE_PER_HOUR = 30
         const val PAGE = 200
         val PAIRING_TTL: Duration = Duration.ofMinutes(10)
         val RETENTION: Duration = Duration.ofDays(14)

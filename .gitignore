@@ -11,3 +11,8 @@ local.properties
 *.p12
 .env
 *.log
+
+# Relay databases
+*.db
+*.db-wal
+*.db-shm
