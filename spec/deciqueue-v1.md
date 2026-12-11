@@ -132,6 +132,11 @@ order; the app shows the cards in this order and never reorders them.
 - `on_desk`: the card the person should see now (one at a time), or absent.
 - `decks`: named views. A flow deck feeds the desk one card at a time; a
   list deck (`flow:false`) is browsed. The app opens a deck with `open`.
+- Standard deck ids, which the app names in the person's language (the
+  client's `label` is then only a fallback): `all` (every open card),
+  `urgent`, `quick`, `important` (starred), `waiting` (waiting for context)
+  and `skipped`. Any other id is the client's own deck, shown with its
+  `label` as sent.
 
 ### 4.5 `result`
 

@@ -253,7 +253,7 @@ fun ListScreen(state: UiState, vm: AppViewModel, onPick: () -> Unit) {
                 Text(c.clientName ?: "", style = MaterialTheme.typography.labelLarge)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     decks.forEach { d ->
-                        OutlinedButton(onClick = { vm.openDeck(c, d.id); onPick() }, modifier = Modifier.testTag("deck-${d.id}")) { Text("${d.label} (${d.count})") }
+                        OutlinedButton(onClick = { vm.openDeck(c, d.id); onPick() }, modifier = Modifier.testTag("deck-${d.id}")) { Text("${deckLabel(d.id, d.label)} (${d.count})") }
                     }
                 }
             }
@@ -277,6 +277,17 @@ private fun CardRow(c: DeskCard, onClick: () -> Unit) {
             Text(c.card.question, style = MaterialTheme.typography.bodyLarge)
         }
     }
+}
+
+/** Standard deck ids (contract §4.4) in Portuguese; a client's own deck keeps its label. */
+fun deckLabel(id: String, label: String) = when (id) {
+    "all" -> "Todos"
+    "urgent" -> "Urgentes"
+    "quick" -> "Rápidos"
+    "important" -> "Com estrela"
+    "waiting" -> "Esperando contexto"
+    "skipped" -> "Pulados"
+    else -> label
 }
 
 private fun urgencyText(u: String) = when (u) { "now" -> "agora"; "today" -> "hoje"; "week" -> "esta semana"; else -> "quando der" }
