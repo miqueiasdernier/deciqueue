@@ -1,0 +1,112 @@
+package deciqueue.v1
+
+import deciqueue.relay.RelayServer
+import kotlinx.serialization.json.JsonPrimitive
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+class LinkTest {
+    @Test
+    fun `a link round-trips and keeps its secrets after the hash`() {
+        val (key, pairing) = ConnectionLink.newSecrets()
+        val link = ConnectionLink("https://relay.example.com", "AbCdEfGhIjKlMnOp", key, pairing)
+        val text = link.toString()
+        assertTrue(text.startsWith("https://relay.example.com/c/AbCdEfGhIjKlMnOp#k="))
+        assertEquals(link, ConnectionLink.parse(text))
+    }
+
+    @Test
+    fun `refuses plain http outside loopback and malformed links`() {
+        val (key, pairing) = ConnectionLink.newSecrets()
+        val good = ConnectionLink("http://127.0.0.1:8791", "AbCdEfGhIjKlMnOp", key, pairing).toString()
+        assertNotNull(ConnectionLink.parse(good))
+        assertNull(ConnectionLink.parse(good.replace("127.0.0.1:8791", "example.com")))
+        assertNull(ConnectionLink.parse(good.substringBefore('#')))
+        assertNull(ConnectionLink.parse("https://example.com/x#k=abc&p=def"))
+    }
+}
+
+class SealTest {
+    @Test
+    fun `opens only with the same key, mailbox and direction`() {
+        val key = randomBytes(32)
+        val sealed = Seal.seal(key, "box1", Seal.TO_APP, "hello")
+        assertEquals("hello", Seal.open(key, "box1", Seal.TO_APP, sealed))
+        assertNull(Seal.open(key, "box1", Seal.TO_CLIENT, sealed))
+        assertNull(Seal.open(key, "box2", Seal.TO_APP, sealed))
+        assertNull(Seal.open(randomBytes(32), "box1", Seal.TO_APP, sealed))
+    }
+}
+
+class RelayTest {
+    private val server = RelayServer().start()
+    private val relay = RelayClient(server.url)
+
+    private fun pair(): Triple<ConnectionLink, MailboxSide, MailboxSide> {
+        val (key, pairing) = ConnectionLink.newSecrets()
+        val created = relay.create(ConnectionLink(server.url, "placeholder00", key, pairing).pairingHash)
+        val link = ConnectionLink(server.url, created.mailbox, key, pairing)
+        val parsed = ConnectionLink.parse(link.toString())!!
+        val claimed = relay.claim(parsed.mailbox, parsed.pairing)
+        val app = MailboxSide(relay, link.mailbox, key, created.appToken, Seal.TO_APP)
+        val client = MailboxSide(relay, parsed.mailbox, parsed.key, claimed.clientToken, Seal.TO_CLIENT)
+        return Triple(link, app, client)
+    }
+
+    @Test
+    fun `a pairing code claims once`() {
+        val (link, _, _) = pair()
+        val again = assertFailsWith<RelayException> { relay.claim(link.mailbox, link.pairing) }
+        assertEquals(410, again.status)
+        val (key, pairing) = ConnectionLink.newSecrets()
+        val box = relay.create(ConnectionLink(server.url, "placeholder00", key, pairing).pairingHash).mailbox
+        assertEquals(403, assertFailsWith<RelayException> { relay.claim(box, "wrong-pairing-code-xx") }.status)
+    }
+
+    @Test
+    fun `messages flow both ways, encrypted, and are acknowledged`() {
+        val (_, app, client) = pair()
+        client.send(Envelope.of(Type.HELLO, Hello.serializer(), Hello("Test client")))
+        val (got, last) = app.receive(0)
+        assertEquals("Test client", got.single().bodyAs(Hello.serializer()).name)
+        app.ack(last)
+        assertTrue(app.receive(0).first.isEmpty())
+
+        app.send(Envelope.of(Type.ACTION, Action.serializer(), Action(cardId = "c1", action = Actions.ANSWER, optionId = "1", version = 1)))
+        val action = client.receive(0).first.single().bodyAs(Action.serializer())
+        assertEquals("1", action.optionId)
+    }
+
+    @Test
+    fun `a side cannot read or write the other side's direction`() {
+        val (link, app, client) = pair()
+        assertEquals(403, assertFailsWith<RelayException> { relay.read(link.mailbox, Seal.TO_APP, client.token, 0) }.status)
+        assertEquals(403, assertFailsWith<RelayException> { relay.send(link.mailbox, Seal.TO_APP, app.token, "x") }.status)
+        assertEquals(401, assertFailsWith<RelayException> { relay.read(link.mailbox, Seal.TO_APP, "nope", 0) }.status)
+    }
+
+    @Test
+    fun `a waiting read returns when a message arrives`() {
+        val (_, app, client) = pair()
+        val start = System.currentTimeMillis()
+        Thread { Thread.sleep(300); client.send(Envelope(type = "card_gone", body = JsonPrimitive("x"))) }.start()
+        val (got, _) = app.receive(0, waitSeconds = 10)
+        assertEquals(1, got.size)
+        assertTrue(System.currentTimeMillis() - start < 5000)
+    }
+
+    @Test
+    fun `push wakes the app without content, and delete ends the mailbox`() {
+        val (link, app, client) = pair()
+        relay.setPush(link.mailbox, app.token, "http://127.0.0.1:9/wake")
+        client.send(Envelope(type = Type.QUEUE, body = JsonPrimitive("x")))
+        Thread.sleep(300)
+        assertEquals(listOf("http://127.0.0.1:9/wake"), server.pushes)
+        relay.delete(link.mailbox, client.token)
+        assertEquals(404, assertFailsWith<RelayException> { app.receive(0) }.status)
+    }
+}
