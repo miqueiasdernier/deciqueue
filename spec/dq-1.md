@@ -36,6 +36,7 @@ breaks an existing client is `dq/2`.
 
 ```json
 {"protocol":"dq/1","name":"OpenPoet","base":"https://example.com/dq/1",
+ "pairing":["code","link"],
  "capabilities":["answer","complement","request_context","skip","snooze",
                  "mark","presented","events","push.webpush","transcribe",
                  "open_ticket"]}
@@ -46,6 +47,39 @@ breaks an existing client is `dq/2`.
 
 ## 3. Pairing and credential
 
+A source offers one or both pairing flows; discovery lists them in
+`"pairing"` (`["code"]`, `["link"]` or both; absent means `["link"]`).
+
+### 3.1 Code shown by the app (`code`, preferred)
+
+The person types the source address in the client. The client starts a
+request and shows the short code; the owner, signed in to the source, types
+that code there. The source never shows a secret: the code is useless without
+the owner's approval, and the secret the client polls with never leaves it.
+
+`POST {base}/pair/start` `{"device_name":"POCO X8 Pro","platform":"android"}`
+→ `201 {"device_code":"…","user_code":"K7QF-29MD","expires_at":"…","interval":3}`
+
+- `device_code` is a secret kept by the client; `user_code` is what the
+  person reads and types (case and dashes do not matter).
+- Both expire together (recommended 10 minutes). A source may answer
+  `429 too_many_requests` when too many requests wait for approval.
+
+`POST {base}/pair/poll` `{"device_code":"…"}`, at most every `interval`
+seconds:
+
+| Status | Body | Meaning |
+|---|---|---|
+| 202 | `{"status":"pending"}` | the owner has not typed the code yet |
+| 201 | same as `POST {base}/pair` below | approved: the credential, delivered once |
+| 410 | `code_expired` | expired, or the credential was already delivered |
+| 404 | `not_found` | unknown `device_code` |
+
+How the owner approves is up to the source; it should show the device name
+it just connected.
+
+### 3.2 Link shown by the source (`link`)
+
 The owner, already signed in to the source, asks it for a pairing link:
 
 ```
@@ -55,13 +89,16 @@ deciqueue://pair?base=<url-encoded base>&code=<one-time code>
 The code is single use and short-lived (recommended 10 minutes). The client
 exchanges it:
 
-`POST {base}/pair` `{"code":"…","device_name":"Galaxy S21 FE","platform":"android"}`
+`POST {base}/pair` `{"code":"…","device_name":"POCO X8 Pro","platform":"android"}`
 → `201 {"device_id":"…","credential":"…","scopes":["decisions:read","decisions:answer"],"source":{"name":"OpenPoet"}}`
+
+Errors: `404 not_found` or `410 code_expired` for a bad code.
+
+### 3.3 Credential
 
 - The source stores only a hash of the credential. It never expires by time;
   it ends when revoked (by the owner in the source, or by the client).
 - `DELETE {base}/device` revokes the calling credential (`204`).
-- Errors: `404 not_found` or `410 code_expired` for a bad code.
 
 ## 4. Card
 

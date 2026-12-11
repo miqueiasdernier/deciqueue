@@ -34,6 +34,24 @@ class DqClient(
         post("pair", DqJson.encodeToString(PairRequest(code, deviceName)), auth = false)
             .let { DqJson.decodeFromString(it) }
 
+    /** Starts a pairing request whose code the owner types in the source (spec §3.1). */
+    fun pairStart(deviceName: String): PairStart =
+        post("pair/start", DqJson.encodeToString(PairStartRequest(deviceName)), auth = false)
+            .let { DqJson.decodeFromString(it) }
+
+    /**
+     * Polls a pairing request. Throws [DqException] with 410 when it expired or
+     * was already delivered, 404 when the source does not know it.
+     */
+    fun pairPoll(deviceCode: String): PairPoll {
+        val req = request("$base/pair/poll", auth = false)
+            .post(DqJson.encodeToString(PairPollRequest(deviceCode)).toRequestBody(JSON)).build()
+        return http.newCall(req).execute().use { res ->
+            val text = res.bodyOrThrow()
+            if (res.code == 202) PairPoll.Pending else PairPoll.Paired(DqJson.decodeFromString(text))
+        }
+    }
+
     fun cards(since: String? = null, deck: String? = null): CardPage {
         val url = "$base/cards".toHttpUrl().newBuilder().apply {
             if (since != null) addQueryParameter("since", since)

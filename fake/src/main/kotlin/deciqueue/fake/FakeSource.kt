@@ -15,8 +15,11 @@ import deciqueue.core.Kind
 import deciqueue.core.Option
 import deciqueue.core.Owner
 import deciqueue.core.PROTOCOL
+import deciqueue.core.PairPollRequest
 import deciqueue.core.PairRequest
 import deciqueue.core.PairResponse
+import deciqueue.core.PairStart
+import deciqueue.core.PairStartRequest
 import deciqueue.core.SourceInfo
 import deciqueue.core.Status
 import kotlinx.serialization.Serializable
@@ -44,6 +47,14 @@ data class NewCard(
 @Serializable
 data class PairCode(val code: String, val link: String)
 
+@Serializable
+data class ApproveRequest(@kotlinx.serialization.SerialName("user_code") val userCode: String)
+
+private class PairRequestState(val userCode: String, val deviceName: String, val expires: Instant) {
+    var approved = false
+    var delivered = false
+}
+
 private class ApiError(val status: Int, val code: String, message: String) : Exception(message)
 
 /**
@@ -51,7 +62,8 @@ private class ApiError(val status: Int, val code: String, message: String) : Exc
  * suite and the backend of app tests in the emulator (reached with adb reverse).
  *
  * Besides the protocol it exposes two admin routes, accepted only from
- * loopback: `POST /_fake/pair-code` and `POST /_fake/cards`.
+ * loopback: `POST /_fake/pair-code`, `POST /_fake/approve` (types a code the
+ * app shows, as the owner would) and `POST /_fake/cards`.
  */
 class FakeSource(port: Int = 0, private val name: String = "Fake") {
     private val server: HttpServer = HttpServer.create(InetSocketAddress("127.0.0.1", port), 0)
@@ -63,6 +75,7 @@ class FakeSource(port: Int = 0, private val name: String = "Fake") {
     private var seq = 0L
     private var nextNumber = 1
     private val pairCodes = mutableMapOf<String, Instant>()
+    private val pairRequests = mutableMapOf<String, PairRequestState>() // sha256(device_code) -> request
     private val credentials = mutableMapOf<String, String>() // sha256(credential) -> device id
     private val ops = mutableMapOf<String, Pair<String, String>>() // op_id -> (fingerprint, card JSON)
 
@@ -84,6 +97,17 @@ class FakeSource(port: Int = 0, private val name: String = "Fake") {
         val code = (1..8).map { "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"[random.nextInt(32)] }.joinToString("")
         pairCodes[code] = Instant.now().plusSeconds(600)
         PairCode(code, "deciqueue://pair?base=" + java.net.URLEncoder.encode(base, Charsets.UTF_8) + "&code=$code")
+    }
+
+    /**
+     * The owner types the code the app shows. Returns the device name, or null
+     * when no live request has that code.
+     */
+    fun approvePairRequest(userCode: String): String? = synchronized(lock) {
+        val wanted = normalizeUserCode(userCode)
+        val now = Instant.now()
+        pairRequests.values.firstOrNull { it.userCode == wanted && !it.delivered && now.isBefore(it.expires) }
+            ?.also { it.approved = true }?.deviceName
     }
 
     fun addCard(seed: NewCard): Card = synchronized(lock) {
@@ -118,10 +142,18 @@ class FakeSource(port: Int = 0, private val name: String = "Fake") {
             when {
                 path == "/.well-known/decision-queue" && method == "GET" -> json(ex, 200, DqJson.encodeToString(
                     Discovery(PROTOCOL, name, "/dq/1", listOf("answer", "complement", "request_context", "skip",
-                        "snooze", "mark", "presented", "events"))))
+                        "snooze", "mark", "presented", "events"), pairing = listOf("code", "link"))))
                 path == "/_fake/pair-code" && method == "POST" -> { loopbackOnly(ex); json(ex, 201, DqJson.encodeToString(newPairCode())) }
+                path == "/_fake/approve" && method == "POST" -> {
+                    loopbackOnly(ex)
+                    val name = approvePairRequest(DqJson.decodeFromString<ApproveRequest>(body(ex)).userCode)
+                        ?: throw ApiError(404, "not_found", "no pairing request with that code")
+                    json(ex, 200, """{"device_name":${DqJson.encodeToString(name)}}""")
+                }
                 path == "/_fake/cards" && method == "POST" -> { loopbackOnly(ex); json(ex, 201, DqJson.encodeToString(addCard(DqJson.decodeFromString(body(ex))))) }
                 path == "/dq/1/pair" && method == "POST" -> pair(ex)
+                path == "/dq/1/pair/start" && method == "POST" -> pairStart(ex)
+                path == "/dq/1/pair/poll" && method == "POST" -> pairPoll(ex)
                 path.startsWith("/dq/1/") -> {
                     val device = authenticate(ex)
                     route(ex, device, method, path.removePrefix("/dq/1/").trimEnd('/').split('/'))
@@ -159,13 +191,48 @@ class FakeSource(port: Int = 0, private val name: String = "Fake") {
         val response = synchronized(lock) {
             val expires = pairCodes.remove(req.code) ?: throw ApiError(404, "not_found", "unknown pairing code")
             if (Instant.now().isAfter(expires)) throw ApiError(410, "code_expired", "pairing code expired")
-            val bytes = ByteArray(32).also { random.nextBytes(it) }
-            val credential = "fkdv1_" + Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
-            val deviceId = "dev${credentials.size + 1}"
-            credentials[sha256(credential)] = deviceId
-            PairResponse(deviceId, credential, listOf("decisions:read", "decisions:answer"), SourceInfo(name))
+            issueCredential()
         }
         json(ex, 201, DqJson.encodeToString(response))
+    }
+
+    private fun pairStart(ex: HttpExchange) {
+        val req: PairStartRequest = DqJson.decodeFromString(body(ex))
+        val start = synchronized(lock) {
+            val now = Instant.now()
+            pairRequests.values.removeIf { now.isAfter(it.expires) }
+            if (pairRequests.values.count { !it.approved } >= 10) {
+                throw ApiError(429, "too_many_requests", "too many pairing requests waiting")
+            }
+            val deviceCode = Base64.getUrlEncoder().withoutPadding()
+                .encodeToString(ByteArray(32).also { random.nextBytes(it) })
+            val userCode = (1..8).map { "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"[random.nextInt(32)] }.joinToString("")
+            val expires = now.plusSeconds(600)
+            pairRequests[sha256(deviceCode)] = PairRequestState(userCode, req.deviceName.ifBlank { "App" }, expires)
+            PairStart(deviceCode, userCode.substring(0, 4) + "-" + userCode.substring(4), expires.toString(), 1)
+        }
+        json(ex, 201, DqJson.encodeToString(start))
+    }
+
+    private fun pairPoll(ex: HttpExchange) {
+        val req: PairPollRequest = DqJson.decodeFromString(body(ex))
+        val response = synchronized(lock) {
+            val state = pairRequests[sha256(req.deviceCode)] ?: throw ApiError(404, "not_found", "unknown pairing request")
+            if (state.delivered || Instant.now().isAfter(state.expires)) {
+                throw ApiError(410, "code_expired", "pairing request expired or already used")
+            }
+            if (!state.approved) null else { state.delivered = true; issueCredential() }
+        }
+        if (response == null) json(ex, 202, """{"status":"pending"}""")
+        else json(ex, 201, DqJson.encodeToString(response))
+    }
+
+    private fun issueCredential(): PairResponse {
+        val bytes = ByteArray(32).also { random.nextBytes(it) }
+        val credential = "fkdv1_" + Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
+        val deviceId = "dev${credentials.size + 1}"
+        credentials[sha256(credential)] = deviceId
+        return PairResponse(deviceId, credential, listOf("decisions:read", "decisions:answer"), SourceInfo(name))
     }
 
     private fun authenticate(ex: HttpExchange): String {
@@ -307,3 +374,6 @@ class FakeSource(port: Int = 0, private val name: String = "Fake") {
     private fun sha256(s: String): String =
         MessageDigest.getInstance("SHA-256").digest(s.toByteArray()).joinToString("") { "%02x".format(it) }
 }
+
+/** "k7qf-29md" and "K7QF29MD" are the same code. */
+fun normalizeUserCode(code: String): String = code.filter { it.isLetterOrDigit() }.uppercase()

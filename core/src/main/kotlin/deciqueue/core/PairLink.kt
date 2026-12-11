@@ -25,6 +25,22 @@ data class PairLink(val base: String, val code: String) {
             return PairLink(base, code)
         }
 
+        /**
+         * Turns an address the person typed ("example.com", "https://example.com/x")
+         * into the origin to discover, or null when it is not a usable address.
+         * A missing scheme means HTTPS.
+         */
+        fun originOf(text: String): String? {
+            val t = text.trim().trimEnd('/')
+            if (t.isEmpty() || t.any { it.isWhitespace() }) return null
+            val withScheme = if ("://" in t) t else "https://$t"
+            val uri = runCatching { URI(withScheme) }.getOrNull() ?: return null
+            val host = uri.host ?: return null
+            val origin = uri.scheme + "://" + (if (':' in host && !host.startsWith("[")) "[$host]" else host) +
+                (if (uri.port != -1) ":${uri.port}" else "")
+            return origin.takeIf { isAllowedBase(it) }
+        }
+
         /** HTTPS anywhere; plain HTTP only on loopback (spec §1). */
         fun isAllowedBase(base: String): Boolean {
             val uri = runCatching { URI(base) }.getOrNull() ?: return false

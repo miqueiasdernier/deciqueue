@@ -43,6 +43,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import deciqueue.core.Kind
 
@@ -106,20 +109,39 @@ fun App(vm: AppViewModel) {
 
 @Composable
 fun SourcesScreen(state: UiState, vm: AppViewModel) {
+    var address by remember { mutableStateOf("") }
     var link by remember { mutableStateOf("") }
     Column(Modifier.verticalScroll(rememberScrollState())) {
         Text("Fontes pareadas", style = MaterialTheme.typography.titleMedium)
-        if (state.sources.isEmpty()) Text("Nenhuma ainda. Na fonte, peça um link de pareamento e cole aqui.")
+        if (state.sources.isEmpty()) Text("Nenhuma ainda.")
         state.sources.forEach { s ->
             Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), horizontalArrangement = Arrangement.SpaceBetween) {
                 Column { Text(s.name); Text(s.base, style = MaterialTheme.typography.bodySmall) }
                 TextButton(onClick = { vm.forget(s) }) { Text("Remover") }
             }
         }
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(16.dp))
+        val pairing = state.pairing
+        if (pairing != null) {
+            Text("Digite este código em ${pairing.sourceName}:", style = MaterialTheme.typography.titleMedium)
+            Text(pairing.userCode, Modifier.padding(vertical = 12.dp).testTag("user-code"),
+                style = MaterialTheme.typography.displaySmall.copy(fontFamily = FontFamily.Monospace))
+            Text("Abra ${pairing.origin.substringAfter("://")} em outro aparelho ou no navegador, entre na tela de parear o DeciQueue e digite o código. Ele vale por 10 minutos. Esta tela termina sozinha quando você digitar.")
+            OutlinedButton(onClick = { vm.cancelPairing() }, modifier = Modifier.padding(top = 8.dp).testTag("cancel-pairing")) { Text("Cancelar") }
+            return@Column
+        }
+        Text("Conectar uma fonte", style = MaterialTheme.typography.titleMedium)
+        OutlinedTextField(address, { address = it }, Modifier.fillMaxWidth().testTag("source-address"),
+            label = { Text("Endereço da fonte") }, placeholder = { Text("exemplo.com.br") }, singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false))
+        Button(onClick = { vm.connect(address) }, enabled = address.isNotBlank() && !state.busy, modifier = Modifier.testTag("connect")) {
+            Text("Conectar")
+        }
+        Spacer(Modifier.height(24.dp))
+        Text("Recebeu um link de pareamento?", style = MaterialTheme.typography.bodySmall)
         OutlinedTextField(link, { link = it }, Modifier.fillMaxWidth().testTag("pair-link"), label = { Text("Link de pareamento") })
-        Button(onClick = { vm.pair(link); link = "" }, enabled = link.isNotBlank() && !state.busy, modifier = Modifier.testTag("pair")) {
-            Text("Parear")
+        OutlinedButton(onClick = { vm.pair(link); link = "" }, enabled = link.isNotBlank() && !state.busy, modifier = Modifier.testTag("pair")) {
+            Text("Parear com o link")
         }
     }
 }

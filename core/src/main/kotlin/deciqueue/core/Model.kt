@@ -19,6 +19,7 @@ data class Discovery(
     val name: String,
     val base: String,
     val capabilities: List<String> = emptyList(),
+    val pairing: List<String> = listOf("link"),
 )
 
 @Serializable
@@ -30,6 +31,30 @@ data class PairRequest(
 
 @Serializable
 data class SourceInfo(val name: String)
+
+@Serializable
+data class PairStartRequest(
+    @SerialName("device_name") val deviceName: String,
+    val platform: String = "android",
+)
+
+/** A pairing request waiting for the owner to type [userCode] in the source (spec §3.1). */
+@Serializable
+data class PairStart(
+    @SerialName("device_code") val deviceCode: String,
+    @SerialName("user_code") val userCode: String,
+    @SerialName("expires_at") val expiresAt: String,
+    val interval: Int = 3,
+)
+
+@Serializable
+data class PairPollRequest(@SerialName("device_code") val deviceCode: String)
+
+/** Outcome of one poll of a pairing request. */
+sealed interface PairPoll {
+    data object Pending : PairPoll
+    data class Paired(val response: PairResponse) : PairPoll
+}
 
 @Serializable
 data class PairResponse(

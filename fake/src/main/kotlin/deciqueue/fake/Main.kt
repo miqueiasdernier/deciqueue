@@ -18,5 +18,6 @@ fun main(args: Array<String>) {
     val code = fake.newPairCode()
     println("fake dq/1 source on ${fake.origin}")
     println("pair link: ${code.link}")
+    println("to approve a code the app shows: curl -d '{\"user_code\":\"XXXX-XXXX\"}' ${fake.origin}/_fake/approve")
     Thread.currentThread().join()
 }

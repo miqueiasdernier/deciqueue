@@ -11,6 +11,7 @@ class FakeConformanceTest : DqConformance() {
         private val fake = shared
         override val origin = fake.origin
         override fun newPairCode() = fake.newPairCode().code
+        override fun approve(userCode: String) = fake.approvePairRequest(userCode) ?: error("no request $userCode")
         override fun newCard(kind: String) = fake.addCard(
             NewCard("Pergunta de conformidade ($kind)?", kind,
                 if (kind == Kind.CHOICE) listOf(Option("a", "A", true), Option("b", "B")) else emptyList()),

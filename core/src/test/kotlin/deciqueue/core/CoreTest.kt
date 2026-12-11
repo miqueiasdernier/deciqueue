@@ -26,6 +26,16 @@ class PairLinkTest {
         assertNull(PairLink.parse("deciqueue://pair?base=https%3A%2F%2Fexample.com"))
         assertNotNull(PairLink.parse("deciqueue://pair?base=http%3A%2F%2F127.0.0.1%3A8790%2Fdq%2F1&code=X"))
     }
+
+    @Test
+    fun `turns a typed address into an origin`() {
+        assertEquals("https://example.com", PairLink.originOf(" example.com/ "))
+        assertEquals("https://example.com:8443", PairLink.originOf("https://example.com:8443/app/x"))
+        assertEquals("http://127.0.0.1:8790", PairLink.originOf("http://127.0.0.1:8790"))
+        assertNull(PairLink.originOf("http://example.com"))
+        assertNull(PairLink.originOf("exa mple.com"))
+        assertNull(PairLink.originOf(""))
+    }
 }
 
 class OutboxTest {

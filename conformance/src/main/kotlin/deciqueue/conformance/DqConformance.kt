@@ -5,12 +5,14 @@ import deciqueue.core.ActionBody
 import deciqueue.core.DqClient
 import deciqueue.core.DqException
 import deciqueue.core.Kind
+import deciqueue.core.PairPoll
 import deciqueue.core.PROTOCOL
 import deciqueue.core.Status
 import org.junit.jupiter.api.Test
 import java.util.UUID
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
@@ -23,6 +25,8 @@ interface DqFixture {
     /** Any URL on the source's origin; discovery starts there. */
     val origin: String
     fun newPairCode(): String
+    /** Types, as the signed-in owner, the code the app shows (spec §3.1). Returns the device name shown. */
+    fun approve(userCode: String): String
     /** Creates an open card and returns its dq/1 id. kind is choice, yes_no or open. */
     fun newCard(kind: String): String
 }
@@ -47,6 +51,27 @@ abstract class DqConformance {
         assertEquals(PROTOCOL, discovery.protocol)
         assertTrue("answer" in discovery.capabilities && "events" in discovery.capabilities, "capabilities: ${discovery.capabilities}")
         assertTrue(discovery.base.startsWith("http"), "base must resolve to an absolute URL")
+    }
+
+    @Test
+    fun `the code the app shows pairs once the owner types it`() {
+        if ("code" !in discovery.pairing) return
+        val start = anonymous.pairStart("conformance-code")
+        assertTrue(start.userCode.isNotBlank() && start.deviceCode.isNotBlank() && start.interval >= 1)
+        assertIs<PairPoll.Pending>(anonymous.pairPoll(start.deviceCode))
+        // Case and dashes do not matter when the owner types it.
+        assertEquals("conformance-code", fixture.approve(start.userCode.lowercase().replace("-", "")))
+        val paired = assertIs<PairPoll.Paired>(anonymous.pairPoll(start.deviceCode))
+        anonymous.withCredential(paired.response.credential).cards()
+        val again = assertFailsWith<DqException> { anonymous.pairPoll(start.deviceCode) }
+        assertEquals(410, again.status)
+    }
+
+    @Test
+    fun `an unknown pairing request is not found`() {
+        if ("code" !in discovery.pairing) return
+        val e = assertFailsWith<DqException> { anonymous.pairPoll("not-a-device-code") }
+        assertEquals(404, e.status)
     }
 
     @Test

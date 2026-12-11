@@ -2,6 +2,7 @@ package deciqueue.conformance
 
 import deciqueue.core.DqJson
 import deciqueue.core.Kind
+import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -41,6 +42,9 @@ class OpenPoetConformanceTest : DqConformance() {
             }
 
         override fun newPairCode(): String = post("/api/dq/pair-codes", "{}")["code"]!!.jsonPrimitive.content
+
+        override fun approve(userCode: String): String =
+            post("/api/dq/pair-requests/approve", """{"user_code":${DqJson.encodeToString(userCode)}}""")["device_name"]!!.jsonPrimitive.content
 
         override fun newCard(kind: String): String {
             val options = if (kind == Kind.CHOICE) ""","options":[{"label":"A"},{"label":"B"}],"recommended":"1"""" else ""

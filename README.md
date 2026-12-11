@@ -38,8 +38,17 @@ Run the fake source and pair an emulator with it:
 ```sh
 gradle :fake:installDist && fake/build/install/fake/bin/fake 8790   # prints a pairing link
 adb reverse tcp:8790 tcp:8790
-adb shell am start -a android.intent.action.VIEW -d '<pairing link>'
 ```
+
+In the app, type `http://127.0.0.1:8790` and tap Conectar; it shows a code.
+Approve it as the owner would:
+
+```sh
+curl -d '{"user_code":"XXXX-XXXX"}' http://127.0.0.1:8790/_fake/approve
+```
+
+Or open the printed pairing link instead:
+`adb shell am start -a android.intent.action.VIEW -d '<pairing link>'`.
 
 Plain HTTP is accepted only for loopback (`127.0.0.1`, `localhost`); every
 other source must use HTTPS.
@@ -47,7 +56,8 @@ other source must use HTTPS.
 ### Running the conformance suite against your source
 
 Subclass `deciqueue.conformance.DqConformance` and provide a `DqFixture`: the
-source's origin, a way to mint a pairing code and a way to create an open
+source's origin, a way to mint a pairing code, a way to approve the code the
+app shows (sources that offer `code` pairing) and a way to create an open
 card (neither is part of the protocol, so each source supplies its own). See
 `FakeConformanceTest` for the reference.
 
