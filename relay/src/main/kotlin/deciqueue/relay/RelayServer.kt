@@ -10,6 +10,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import java.net.HttpURLConnection
+import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.URI
 import java.security.MessageDigest
@@ -30,6 +31,12 @@ import java.util.concurrent.Executors
  * Behind a reverse proxy, set [trustedProxy] to the proxy's address so the
  * per-address limit on new mailboxes uses X-Forwarded-For. A non-empty
  * [allowFrom] drops connections from any other socket address.
+ *
+ * Only `/health`, mailbox creation and the claim (which needs the pairing
+ * code) answer without a token; every other route answers 401 to a request
+ * without one. Push endpoints must be https on a public address, so nobody
+ * can make the relay call into its own network; [localPush] also accepts
+ * http on loopback, for tests only.
  */
 class RelayServer(
     port: Int = 0,
@@ -37,6 +44,7 @@ class RelayServer(
     database: String = ":memory:",
     private val trustedProxy: String? = null,
     private val allowFrom: Set<String> = emptySet(),
+    private val localPush: Boolean = false,
     private val clock: () -> Instant = Instant::now,
 ) {
     private val server = HttpServer.create(InetSocketAddress(host, port), 0)
@@ -95,6 +103,10 @@ class RelayServer(
                 m == "POST" && parts == listOf("v1", "mailboxes") -> create(ex)
                 parts.size >= 3 && parts[0] == "v1" && parts[1] == "mailboxes" -> {
                     val id = parts[2]
+                    // Every mailbox route but the claim needs a token, checked before anything else.
+                    if (!(parts.size == 4 && parts[3] == "claim") && bearer(ex) == null) {
+                        throw Fail(401, "unauthenticated", "token required")
+                    }
                     when {
                         parts.size == 3 && m == "DELETE" -> deleteMailbox(ex, id)
                         parts.size == 4 && parts[3] == "claim" && m == "POST" -> claim(ex, id)
@@ -162,7 +174,8 @@ class RelayServer(
     /** At most [CREATE_PER_HOUR] new mailboxes per address per hour. */
     private fun limitCreation(ex: HttpExchange, now: Instant) {
         val peer = ex.remoteAddress.address.hostAddress
-        val forwarded = ex.requestHeaders.getFirst("X-Forwarded-For")?.substringBefore(',')?.trim()
+        // The last entry is the one the trusted proxy wrote; earlier ones come from the caller.
+        val forwarded = ex.requestHeaders.getFirst("X-Forwarded-For")?.substringAfterLast(',')?.trim()
         val address = if (trustedProxy != null && peer == trustedProxy && !forwarded.isNullOrBlank()) forwarded else peer
         val recent = creations.getOrPut(address) { ArrayDeque() }
         while (recent.isNotEmpty() && recent.first().isBefore(now.minus(Duration.ofHours(1)))) recent.removeFirst()
@@ -276,9 +289,8 @@ class RelayServer(
 
     private fun push(ex: HttpExchange, id: String) {
         val endpoint = body(ex)["endpoint"]?.jsonPrimitive?.content ?: throw Fail(400, "invalid_request", "endpoint is required")
-        val uri = runCatching { URI(endpoint) }.getOrNull()
-        if (uri?.scheme != "https" && !(uri?.scheme == "http" && uri.host in setOf("127.0.0.1", "localhost"))) {
-            throw Fail(422, "invalid_value", "endpoint must be https")
+        if (endpoint.length > 2048 || !pushAllowed(endpoint)) {
+            throw Fail(422, "invalid_value", "endpoint must be https on a public address")
         }
         synchronized(lock) {
             val box = box(id) ?: throw Fail(404, "not_found", "unknown mailbox")
@@ -301,10 +313,36 @@ class RelayServer(
         ex.sendResponseHeaders(204, -1)
     }
 
+    /**
+     * https with a host that resolves only to public addresses (checked again
+     * at each wake-up, since DNS can change); http on loopback only with [localPush].
+     */
+    private fun pushAllowed(endpoint: String): Boolean {
+        val uri = runCatching { URI(endpoint) }.getOrNull() ?: return false
+        val host = uri.host ?: return false
+        if (uri.rawUserInfo != null) return false
+        if (localPush && uri.scheme == "http" && host in setOf("127.0.0.1", "localhost")) return true
+        if (uri.scheme != "https") return false
+        val addresses = runCatching { InetAddress.getAllByName(host) }.getOrNull() ?: return false
+        return addresses.isNotEmpty() && addresses.none { private(it) }
+    }
+
+    private fun private(a: InetAddress): Boolean {
+        if (a.isLoopbackAddress || a.isSiteLocalAddress || a.isLinkLocalAddress || a.isAnyLocalAddress || a.isMulticastAddress) return true
+        val b = a.address
+        return when (b.size) {
+            4 -> (b[0].toInt() and 0xff) == 100 && (b[1].toInt() and 0xc0) == 64 || // 100.64/10, shared address space
+                (b[0].toInt() and 0xff) == 0 // 0/8
+            else -> (b[0].toInt() and 0xfe) == 0xfc // fc00::/7, unique local
+        }
+    }
+
     private fun wakeUp(endpoint: String) {
         synchronized(pushes) { pushes += endpoint }
+        if (!pushAllowed(endpoint)) return
         runCatching {
             val c = URI(endpoint).toURL().openConnection() as HttpURLConnection
+            c.instanceFollowRedirects = false
             c.requestMethod = "POST"; c.doOutput = true; c.connectTimeout = 5000; c.readTimeout = 5000
             c.setRequestProperty("TTL", "86400")
             c.outputStream.use { }

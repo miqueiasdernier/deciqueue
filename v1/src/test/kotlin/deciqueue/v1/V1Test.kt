@@ -43,7 +43,7 @@ class SealTest {
 }
 
 class RelayTest {
-    private val server = RelayServer().start()
+    private val server = RelayServer(localPush = true).start()
     private val relay = RelayClient(server.url)
 
     private fun pair(): Triple<ConnectionLink, MailboxSide, MailboxSide> {
@@ -129,6 +129,38 @@ class RelayTest {
             assertEquals(410, assertFailsWith<RelayException> { RelayClient(second.url).claim(created.mailbox, pairing) }.status)
         } finally {
             second.stop()
+        }
+    }
+
+    @Test
+    fun `every mailbox route but the claim answers 401 without a token`() {
+        val (link, _, _) = pair()
+        for (box in listOf(link.mailbox, "unknownmailbox00")) {
+            for ((method, path) in listOf(
+                "GET" to "to-app", "GET" to "to-client", "POST" to "to-app", "POST" to "to-client",
+                "DELETE" to "to-app?through=9", "DELETE" to "to-client?through=9", "PUT" to "push", "DELETE" to "",
+            )) {
+                val c = java.net.URI("${server.url}/v1/mailboxes/$box/$path".trimEnd('/')).toURL().openConnection() as java.net.HttpURLConnection
+                c.requestMethod = method
+                if (method != "GET" && method != "DELETE") { c.doOutput = true; c.outputStream.use { it.write("{}".toByteArray()) } }
+                assertEquals(401, c.responseCode, "$method $box/$path")
+            }
+        }
+    }
+
+    @Test
+    fun `push endpoints must be public https`() {
+        val strict = RelayServer().start()
+        try {
+            val r = RelayClient(strict.url)
+            val (key, pairing) = ConnectionLink.newSecrets()
+            val created = r.create(ConnectionLink(strict.url, "placeholder00", key, pairing).pairingHash)
+            for (bad in listOf("http://127.0.0.1:8081/x", "https://127.0.0.1/x", "https://10.1.2.3/x", "https://192.168.1.1/x", // publish-guard:allow (private test addresses)
+                "https://169.254.169.254/x", "https://[::1]/x", "https://[fd00::1]/x", "https://user@example.com/x", "ftp://example.com/x")) {
+                assertEquals(422, assertFailsWith<RelayException> { r.setPush(created.mailbox, created.appToken, bad) }.status, bad)
+            }
+        } finally {
+            strict.stop()
         }
     }
 

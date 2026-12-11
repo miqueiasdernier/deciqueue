@@ -184,7 +184,9 @@ Every action is answered by a `result`.
 
 The relay stores encrypted messages and never sees a key. Requests and
 responses are JSON; errors are `{"error":{"code","message"}}`.
-Authentication is `Authorization: Bearer <token>`.
+Authentication is `Authorization: Bearer <token>`. Only `GET /health`,
+create (§6.1) and claim (§6.2, which needs the pairing code) take no token;
+any other request without one gets `401 unauthenticated`.
 
 ### 6.1 Create (app)
 
@@ -217,7 +219,10 @@ delete them. Unacknowledged messages are kept for 14 days.
 `{"endpoint":"<UnifiedPush or Web Push endpoint>"}`: when a message lands in
 `to-app`, the relay posts a body-less wake-up to the endpoint (at most one
 every 30 seconds). The app then reads the mailbox. Nothing about the
-message travels in the push.
+message travels in the push. The endpoint must be https on a host that
+resolves only to public addresses (no loopback, private, link-local or
+unique-local ones), else `422 invalid_value`; the relay does not follow
+redirects.
 
 ### 6.5 Delete
 

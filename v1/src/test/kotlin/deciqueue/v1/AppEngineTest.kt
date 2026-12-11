@@ -10,7 +10,7 @@ import kotlin.test.assertTrue
 
 /** The app side of contract v1 against a real relay and a scripted client. */
 class AppEngineTest {
-    private val server = RelayServer().start()
+    private val server = RelayServer(localPush = true).start()
     private val store = MemoryStateStore()
     private val app = AppEngine(store)
 
