@@ -131,4 +131,14 @@ class RelayTest {
             second.stop()
         }
     }
+
+    @Test
+    fun `only allowed addresses may connect`() {
+        val closed = RelayServer(allowFrom = setOf("192.0.2.1")).start()
+        try {
+            assertEquals(403, assertFailsWith<RelayException> { RelayClient(closed.url).create("abc") }.status)
+        } finally {
+            closed.stop()
+        }
+    }
 }

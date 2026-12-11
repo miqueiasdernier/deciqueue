@@ -28,13 +28,15 @@ import java.util.concurrent.Executors
  * posting a body-less request to its push endpoint.
  *
  * Behind a reverse proxy, set [trustedProxy] to the proxy's address so the
- * per-address limit on new mailboxes uses X-Forwarded-For.
+ * per-address limit on new mailboxes uses X-Forwarded-For. A non-empty
+ * [allowFrom] drops connections from any other socket address.
  */
 class RelayServer(
     port: Int = 0,
     host: String = "127.0.0.1",
     database: String = ":memory:",
     private val trustedProxy: String? = null,
+    private val allowFrom: Set<String> = emptySet(),
     private val clock: () -> Instant = Instant::now,
 ) {
     private val server = HttpServer.create(InetSocketAddress(host, port), 0)
@@ -83,6 +85,9 @@ class RelayServer(
 
     private fun handle(ex: HttpExchange) {
         try {
+            if (allowFrom.isNotEmpty() && ex.remoteAddress.address.hostAddress !in allowFrom) {
+                throw Fail(403, "forbidden", "not accepted from this address")
+            }
             val parts = ex.requestURI.path.trim('/').split('/')
             val m = ex.requestMethod
             when {
