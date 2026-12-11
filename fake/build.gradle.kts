@@ -7,9 +7,13 @@ plugins {
 kotlin { jvmToolchain(17) }
 
 dependencies {
-    implementation(project(":core"))
+    implementation(project(":v1"))
+    testImplementation(kotlin("test"))
+    testImplementation(project(":relay"))
 }
 
 application {
-    mainClass.set("deciqueue.fake.MainKt")
+    mainClass.set("deciqueue.fake.FakeClientKt")
 }
+
+tasks.test { useJUnitPlatform() }

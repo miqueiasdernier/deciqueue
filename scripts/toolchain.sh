@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Installs JDK 17 (Temurin) and Gradle 8.10.2 under $HOME, for the JVM modules
-# (:core, :fake, :conformance). The Android module is built by the emulator
+# (:v1, :relay, :fake). The Android module is built by the emulator
 # pool's builder (`droid build`), or by a local SDK when ANDROID_HOME is set.
 set -euo pipefail
 T="${DECIQUEUE_TOOLCHAIN:-$HOME/.local/share/deciqueue-toolchain}"

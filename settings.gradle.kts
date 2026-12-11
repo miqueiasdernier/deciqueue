@@ -14,7 +14,7 @@ dependencyResolutionManagement {
 
 rootProject.name = "deciqueue"
 
-include(":core", ":fake", ":conformance", ":v1", ":relay")
+include(":v1", ":relay", ":fake")
 
 // The Android module needs an SDK. Without one (a JVM-only machine) the
 // protocol, the fake source and the conformance suite still build and test.

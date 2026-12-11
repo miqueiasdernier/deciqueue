@@ -1,213 +1,198 @@
 package deciqueue.app
 
 import android.app.Application
-import android.os.Build
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import deciqueue.core.Action
-import deciqueue.core.ActionBody
-import deciqueue.core.Card
-import deciqueue.core.DqClient
-import deciqueue.core.DqException
-import deciqueue.core.PairPoll
-import deciqueue.core.PairResponse
-import deciqueue.core.FlushResult
-import deciqueue.core.Outbox
-import deciqueue.core.PairLink
+import deciqueue.v1.Action
+import deciqueue.v1.Actions
+import deciqueue.v1.AppConnection
+import deciqueue.v1.AppEngine
+import deciqueue.v1.AppState
+import deciqueue.v1.Card
+import deciqueue.v1.ConnectionStatus
+import deciqueue.v1.RelayException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.IOException
-import java.time.Instant
+import kotlin.coroutines.coroutineContext
 
-/** A card together with the source it came from: identity is (source, id). */
-data class SourcedCard(val source: SourceConfig, val card: Card) {
-    val key: String get() = source.id + "/" + card.id
+/** A card with the connection it came from: identity is (connection, card id). */
+data class DeskCard(val connection: AppConnection, val card: Card) {
+    val key: String get() = connection.id + "/" + card.id
 }
 
 data class UiState(
-    val sources: List<SourceConfig> = emptyList(),
-    val cards: List<SourcedCard> = emptyList(),
-    val selected: String? = null,
-    val pending: Int = 0,
+    val app: AppState = AppState(),
+    val relay: String = "",
     val busy: Boolean = false,
     val message: String? = null,
-    val pairing: Pairing? = null,
-)
+    /** The connection whose link is on screen right after it was created. */
+    val showing: String? = null,
+    /** A card the person picked from the list, shown instead of the desk. */
+    val picked: String? = null,
+) {
+    val connections: List<AppConnection> get() = app.connections
+    val asking: AppConnection? get() = connections.firstOrNull { it.status == ConnectionStatus.ASKING }
+    private val active: List<AppConnection> get() = connections.filter { it.status == ConnectionStatus.ACTIVE }
 
-/** A pairing request waiting for the owner to type [userCode] in the source. */
-data class Pairing(val sourceName: String, val origin: String, val userCode: String)
+    /** One card at a time: each client's desk card, the most urgent first, ties by connection order. */
+    val desk: DeskCard?
+        get() {
+            picked?.let { key -> (all + aside).firstOrNull { it.key == key }?.let { return it } }
+            return active.mapNotNull { c -> c.desk?.let { DeskCard(c, it) } }
+                .minByOrNull { URGENCY.indexOf(it.card.urgency).let { i -> if (i < 0) 9 else i } }
+        }
+
+    /** Every card in a client's queue, per client in the client's order. */
+    val all: List<DeskCard> get() = active.flatMap { c -> c.ordered.map { DeskCard(c, it) } }
+
+    /** Cards known but out of the queue (waiting for context, snoozed). */
+    val aside: List<DeskCard>
+        get() = active.flatMap { c ->
+            val inOrder = c.ordered.map { it.id }.toSet()
+            c.cards.values.filter { it.id !in inOrder && !it.finished && it.id !in c.hidden }.map { DeskCard(c, it) }
+        }
+
+    companion object {
+        val URGENCY = listOf("now", "today", "week", "whenever")
+    }
+}
 
 class AppViewModel(app: Application) : AndroidViewModel(app) {
-    private val files = Files(app)
-    private val outbox = Outbox(files.outboxStore)
-    private val _state = MutableStateFlow(UiState(sources = files.loadSources(), pending = outbox.pending().size))
+    private val prefs = Prefs(app)
+    private val engine = AppEngine(SealedStateStore(app))
+    private val _state = MutableStateFlow(UiState(app = engine.state(), relay = prefs.relay))
     val state: StateFlow<UiState> = _state
+    private val loops = mutableMapOf<String, Job>()
+    @Volatile private var started = false
 
     init {
-        refresh()
-    }
-
-    private fun client(s: SourceConfig) = DqClient(s.base, Vault.open(s.sealedCredential))
-
-    private val deviceName: String
-        get() = Build.MANUFACTURER.replaceFirstChar { it.uppercase() } + " " + Build.MODEL
-
-    private var pairJob: Job? = null
-
-    /**
-     * Connects to the source at [address] (spec §3.1): asks it for a code, shows
-     * the code and waits until the owner types it in the source.
-     */
-    fun connect(address: String) {
-        pairJob?.cancel()
-        pairJob = viewModelScope.launch {
-            _state.update { it.copy(busy = true, message = "Conectando…", pairing = null) }
-            val msg = withContext(Dispatchers.IO) {
-                runCatching { connectAndWait(address) }.getOrElse { e ->
-                    when {
-                        e is kotlinx.coroutines.CancellationException -> throw e
-                        e is DqException && e.status == 410 -> "O código expirou. Toque em Conectar de novo."
-                        e is DqException && e.status == 429 -> "A fonte está com muitos pedidos esperando. Tente daqui a alguns minutos."
-                        e is IOException && e !is DqException -> "Não consegui falar com esse endereço. Confira e tente de novo."
-                        else -> e.message ?: e.toString()
-                    }
-                }
-            }
-            _state.update { it.copy(busy = false, pairing = null, message = msg) }
+        engine.onChange = { s ->
+            _state.update { it.copy(app = s) }
+            if (started) ensureLoops(s)
         }
     }
 
-    fun cancelPairing() {
-        pairJob?.cancel()
-        _state.update { it.copy(busy = false, pairing = null, message = null) }
+    /** While the app is on screen, every live connection keeps a long poll open on its mailbox. */
+    fun onStart() {
+        started = true
+        ensureLoops(engine.state())
     }
 
-    private suspend fun connectAndWait(address: String): String {
-        val origin = PairLink.originOf(address) ?: error("Endereço inválido. Exemplo: exemplo.com.br")
-        val discovery = DqClient.discover(origin)
-        if ("code" !in discovery.pairing) error("${discovery.name} não mostra código; peça um link de pareamento a ela.")
-        val anonymous = DqClient(discovery.base)
-        val start = anonymous.pairStart(deviceName)
-        _state.update { it.copy(busy = false, message = null, pairing = Pairing(discovery.name, origin, start.userCode)) }
-        val expires = runCatching { Instant.parse(start.expiresAt) }.getOrElse { Instant.now().plusSeconds(600) }
-        val interval = start.interval.coerceIn(1, 30) * 1000L
-        while (Instant.now().isBefore(expires)) {
-            delay(interval)
-            val poll = try {
-                anonymous.pairPoll(start.deviceCode)
+    fun onStop() {
+        started = false
+        synchronized(loops) {
+            loops.values.forEach { it.cancel() }
+            loops.clear()
+        }
+    }
+
+    private fun ensureLoops(s: AppState) = synchronized(loops) {
+        val live = s.connections.filter { it.status != ConnectionStatus.ENDED }.map { it.id }.toSet()
+        (loops.keys - live).forEach { loops.remove(it)?.cancel() }
+        for (id in live - loops.keys) loops[id] = viewModelScope.launch(Dispatchers.IO) { syncLoop(id) }
+    }
+
+    private suspend fun syncLoop(id: String) {
+        var backoff = 1000L
+        while (coroutineContext.isActive) {
+            val c = engine.connection(id) ?: return
+            if (c.status == ConnectionStatus.ENDED) return
+            try {
+                engine.sync(id, waitSeconds = 20)
+                backoff = 1000L
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: IOException) {
-                if (e is DqException) throw e
-                continue // no network for a moment: keep waiting until the code expires
-            }
-            if (poll is PairPoll.Paired) {
-                val source = saveSource(discovery.base, discovery.name, poll.response)
-                load()
-                return "Pareado com ${source.name}"
+                delay(backoff)
+                backoff = (backoff * 2).coerceAtMost(30_000L)
             }
         }
-        return "O código expirou. Toque em Conectar de novo."
     }
 
-    private fun saveSource(base: String, name: String?, response: PairResponse): SourceConfig {
-        val source = SourceConfig(
-            id = response.source.name.lowercase().filter { it.isLetterOrDigit() } + "-" + response.deviceId,
-            name = name ?: response.source.name,
-            base = base,
-            deviceId = response.deviceId,
-            sealedCredential = Vault.seal(response.credential),
-        )
-        val list = files.loadSources().filterNot { it.base == source.base } + source
-        files.saveSources(list)
-        _state.update { it.copy(sources = list) }
-        return source
-    }
-
-    fun pair(text: String) = io("Pareando…") {
-        val link = PairLink.parse(text) ?: error("Isso não é um link de pareamento válido")
-        val discovery = runCatching { DqClient.discover(link.base) }.getOrNull()
-        val response = DqClient(link.base).pair(link.code, deviceName)
-        val source = saveSource(link.base, discovery?.name, response)
-        load()
-        "Pareado com ${source.name}"
-    }
-
-    /**
-     * Pairs from a link that arrived by intent. A pairing code is single use, so
-     * a link already handled (the process may be recreated with the same launch
-     * intent) is ignored instead of showing a 404.
-     */
-    fun pairOnce(link: String) {
-        val code = PairLink.parse(link)?.code ?: return pair(link)
-        if (!files.markPairCodeUsed(code)) return
-        pair(link)
-    }
-
-    fun refresh() = io(null) { load(); null }
-
-    fun select(key: String?) = _state.update { it.copy(selected = key, message = null) }
-
-    fun answer(c: SourcedCard, optionId: String?, text: String?) =
-        send(c, Action.ANSWER) { copy(optionId = optionId, text = text?.takeIf { it.isNotBlank() }, fromAudio = false, expectedVersion = c.card.version) }
-
-    fun skip(c: SourcedCard) = send(c, Action.SKIP) { this }
-
-    fun snooze(c: SourcedCard, minutes: Int) = send(c, Action.SNOOZE) { copy(minutes = minutes) }
-
-    fun requestContext(c: SourcedCard, text: String) = send(c, Action.REQUEST_CONTEXT) { copy(text = text, fromAudio = false) }
-
-    fun forget(source: SourceConfig) = io("Removendo…") {
-        runCatching { client(source).unpair() }
-        val list = files.loadSources().filterNot { it.id == source.id }
-        files.saveSources(list)
-        _state.update { s -> s.copy(sources = list, cards = s.cards.filterNot { it.source.id == source.id }) }
-        "Fonte removida"
-    }
-
-    /** Queue first (survives offline and restarts), then try to send. */
-    private fun send(c: SourcedCard, action: String, body: ActionBody.() -> ActionBody) = io(null) {
-        outbox.enqueue(c.source.id, c.card.id, action, body)
-        _state.update { s -> s.copy(selected = null, cards = s.cards.filterNot { it.key == c.key && action != Action.SKIP }) }
-        flush()
-        load()
+    fun newConnection(relay: String) = io("Criando o link…") {
+        prefs.relay = relay.trim()
+        _state.update { it.copy(relay = relay.trim()) }
+        val c = engine.newConnection(relay)
+        _state.update { it.copy(showing = c.id) }
         null
     }
 
-    private fun flush(): String? {
-        val notes = mutableListOf<String>()
-        for (s in files.loadSources()) {
-            for (r in outbox.flush(s.id, client(s))) when (r) {
-                is FlushResult.Rejected -> notes += "${s.name}: ${r.error.code} (${r.error.message})"
-                is FlushResult.Deferred -> notes += "${s.name}: sem conexão, fica na fila"
-                is FlushResult.Sent -> Unit
-            }
-        }
-        return notes.firstOrNull()
+    fun showLink(id: String) = _state.update { it.copy(showing = id) }
+
+    fun closeLink() = _state.update { it.copy(showing = null) }
+
+    fun accept(id: String) = io(null) { engine.accept(id); engine.flush(id); null }
+
+    fun remove(id: String, done: String) = io("…") {
+        engine.remove(id)
+        _state.update { it.copy(showing = if (it.showing == id) null else it.showing) }
+        done
     }
 
-    private fun load() {
-        val note = flush()
-        val all = mutableListOf<SourcedCard>()
-        val errors = mutableListOf<String>()
-        for (s in files.loadSources()) {
-            runCatching { client(s).cards().cards }
-                .onSuccess { cards -> all += cards.map { SourcedCard(s, it) } }
-                .onFailure { errors += "${s.name}: ${it.message}" }
+    /** Shows a card from the list and asks its client to put it on the desk. */
+    fun pick(c: DeskCard?) {
+        _state.update { it.copy(picked = c?.key, message = null) }
+        if (c != null && c.connection.supports(Actions.OPEN)) io(null) {
+            engine.act(c.connection.id, Action(cardId = c.card.id, action = Actions.OPEN)); null
         }
-        val order = listOf("now", "today", "week", "whenever")
-        val sorted = all.sortedWith(compareBy({ order.indexOf(it.card.urgency).let { i -> if (i < 0) 9 else i } }, { it.card.ref }))
-        _state.update { it.copy(cards = sorted, pending = outbox.pending().size, message = note ?: errors.firstOrNull() ?: it.message) }
+    }
+
+    fun openDeck(c: AppConnection, deck: String) = io(null) {
+        _state.update { it.copy(picked = null) }
+        engine.act(c.id, Action(action = Actions.OPEN, deck = deck)); null
+    }
+
+    fun presented(c: DeskCard) = io(null) { engine.presented(c.connection.id, c.card); null }
+
+    fun answerOption(c: DeskCard, optionId: String) =
+        act(c, Action(cardId = c.card.id, action = Actions.ANSWER, optionId = optionId, version = c.card.version, fromAudio = false))
+
+    fun answerText(c: DeskCard, text: String) =
+        act(c, Action(cardId = c.card.id, action = Actions.ANSWER, text = text.trim(), version = c.card.version, fromAudio = false))
+
+    fun skip(c: DeskCard) = act(c, Action(cardId = c.card.id, action = Actions.SKIP, version = c.card.version))
+
+    fun snooze(c: DeskCard, minutes: Int) = act(c, Action(cardId = c.card.id, action = Actions.SNOOZE, minutes = minutes, version = c.card.version))
+
+    fun requestContext(c: DeskCard, text: String) =
+        act(c, Action(cardId = c.card.id, action = Actions.REQUEST_CONTEXT, text = text.trim(), version = c.card.version, fromAudio = false))
+
+    fun mark(c: DeskCard) = act(c, Action(cardId = c.card.id, action = Actions.MARK, important = !c.card.important))
+
+    fun openLink(c: DeskCard) = act(c, Action(cardId = c.card.id, action = Actions.OPEN_LINK))
+
+    fun dismiss(opId: String) = io(null) { engine.dismissNotice(opId); null }
+
+    private fun act(c: DeskCard, action: Action) {
+        if (action.action in AppEngine.LEAVES_DESK) _state.update { it.copy(picked = null) }
+        io(null) { engine.act(c.connection.id, action); null }
     }
 
     private fun io(busyText: String?, block: suspend () -> String?) {
         viewModelScope.launch {
-            _state.update { it.copy(busy = true, message = busyText ?: it.message) }
-            val msg = withContext(Dispatchers.IO) { runCatching { block() }.getOrElse { it.message ?: it.toString() } }
+            if (busyText != null) _state.update { it.copy(busy = true, message = busyText) }
+            val msg = withContext(Dispatchers.IO) {
+                try {
+                    block()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: RelayException) {
+                    "O relé recusou: ${e.code}"
+                } catch (e: IOException) {
+                    "Sem conexão com o relé. Tente de novo."
+                } catch (e: Exception) {
+                    e.message ?: e.toString()
+                }
+            }
             _state.update { it.copy(busy = false, message = msg ?: if (busyText != null) null else it.message) }
         }
     }

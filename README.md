@@ -1,23 +1,28 @@
 # DeciQueue
 
-An Android app for answering a queue of decisions, one card at a time. It is
-not tied to any one system: every system that keeps decisions for you (a
-*source*) speaks one small open protocol, [`dq/1`](spec/dq-1.md), and the app
-shows the cards of every source you paired.
+An Android app for answering a queue of decisions, one card at a time. The
+app owns one open contract, [DeciQueue v1](spec/deciqueue-v1.md); every system
+that keeps decisions for you (a *client*: OpenPoet, myLifeOS, yours) adapts to
+it. Nothing in the app is specific to one client.
 
-Status: **0.1, first increment**. Pairing by link, the open cards of every
-source, answering by option or by free text, skip, snooze, asking for context,
-and an offline outbox. Push notifications, QR scanning, audio and opening
-linked documents come in the next increments.
+The app connects by a link it shows: tap **New connection**, paste the link
+into the client, accept it in the app. Messages go through a mailbox on a
+relay, encrypted end to end with a key that never leaves the link.
+
+Status: **0.2**. Connection by link, accept or decline, the client's cards in
+the client's order with one card on the desk, answering by option or by free
+text, skip, snooze, star, asking for context, decks, one-time URLs for
+protected links, and an offline outbox. Push notifications, QR, audio and
+complements come next.
 
 ## Layout
 
 | Module | What it is |
 |---|---|
-| `spec/dq-1.md` | The source protocol. Sources implement it; the app only speaks it. |
-| `:core` | Pure Kotlin/JVM: protocol client, models, pairing link, offline outbox. |
-| `:fake` | A complete in-memory `dq/1` source, the reference implementation. |
-| `:conformance` | The `dq/1` conformance suite. A source passes when it passes. |
+| `spec/deciqueue-v1.md` | The contract. Clients implement it; the app only speaks it. |
+| `:v1` | Pure Kotlin/JVM: link, encryption, messages, relay client, and the app engine (connections, cards, outbox). |
+| `:relay` | The relay: encrypted mailboxes in SQLite, long poll, push wake-ups. See `relay/README.md`. |
+| `:fake` | A complete in-memory client, the reference for client authors. |
 | `:app` | The Android app (Kotlin, Jetpack Compose, minSdk 29). |
 
 ## Build and test
@@ -27,39 +32,26 @@ JVM modules (no Android SDK needed):
 ```sh
 scripts/toolchain.sh          # JDK 17 + Gradle 8.10.2 under $HOME, once
 source scripts/env.sh
-gradle :core:test :conformance:test
+gradle :v1:test :fake:test
 ```
 
 Android app: any machine with an Android SDK (`ANDROID_HOME` set) runs
-`gradle :app:assembleDebug`. The `:app` module is skipped when no SDK is found.
+`gradle :app:assembleDebug -Pdeciqueue.relay=https://relay.example.com`
+(the relay can also be typed on the New connection screen). The `:app`
+module is skipped when no SDK is found.
 
-Run the fake source and pair an emulator with it:
-
-```sh
-gradle :fake:installDist && fake/build/install/fake/bin/fake 8790   # prints a pairing link
-adb reverse tcp:8790 tcp:8790
-```
-
-In the app, type `http://127.0.0.1:8790` and tap Conectar; it shows a code.
-Approve it as the owner would:
+Try the app against the fake client on an emulator:
 
 ```sh
-curl -d '{"user_code":"XXXX-XXXX"}' http://127.0.0.1:8790/_fake/approve
+gradle :relay:installDist :fake:installDist
+RELAY_PORT=8797 RELAY_DB=/tmp/relay.db relay/build/install/relay/bin/relay &
+adb reverse tcp:8797 tcp:8797
+# In the app: relay http://127.0.0.1:8797, Create connection link, Copy.
+fake/build/install/fake/bin/fake '<the link>'
 ```
-
-Or open the printed pairing link instead:
-`adb shell am start -a android.intent.action.VIEW -d '<pairing link>'`.
 
 Plain HTTP is accepted only for loopback (`127.0.0.1`, `localhost`); every
-other source must use HTTPS.
-
-### Running the conformance suite against your source
-
-Subclass `deciqueue.conformance.DqConformance` and provide a `DqFixture`: the
-source's origin, a way to mint a pairing code, a way to approve the code the
-app shows (sources that offer `code` pairing) and a way to create an open
-card (neither is part of the protocol, so each source supplies its own). See
-`FakeConformanceTest` for the reference.
+other relay must use HTTPS.
 
 ## Release signing
 
