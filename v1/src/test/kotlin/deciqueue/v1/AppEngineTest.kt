@@ -151,4 +151,15 @@ class AppEngineTest {
         assertNull(app.connection(c.id))
         assertEquals(404, kotlin.runCatching { client.side.receive(0) }.exceptionOrNull().let { (it as RelayException).status })
     }
+
+    @Test
+    fun `presented asked twice at the same time is sent once`() {
+        val (c, client) = paired()
+        app.accept(c.id)
+        val b = app.connection(c.id)!!.cards.getValue("b")
+        val threads = List(4) { Thread { app.presented(c.id, b) } }
+        threads.forEach { it.start() }
+        threads.forEach { it.join() }
+        assertEquals(1, client.actions().count { it.action == Actions.PRESENTED })
+    }
 }

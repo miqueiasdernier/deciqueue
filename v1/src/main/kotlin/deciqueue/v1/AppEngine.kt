@@ -200,10 +200,13 @@ class AppEngine(
 
     /** Reports a card as shown, once per version, when the client wants to know. */
     fun presented(connectionId: String, card: Card) {
-        val c = connection(connectionId) ?: return
-        if (c.status != ConnectionStatus.ACTIVE || !c.supports(Actions.PRESENTED) || c.presented[card.id] == card.version) return
-        updateConnection(connectionId) { it.copy(presented = it.presented + (card.id to card.version)) }
-        act(connectionId, Action(cardId = card.id, action = Actions.PRESENTED, version = card.version))
+        // Check and record in one step: the screen may ask twice at the same time.
+        var first = false
+        updateConnection(connectionId) { c ->
+            if (c.status != ConnectionStatus.ACTIVE || !c.supports(Actions.PRESENTED) || c.presented[card.id] == card.version) c
+            else c.copy(presented = c.presented + (card.id to card.version)).also { first = true }
+        }
+        if (first) act(connectionId, Action(cardId = card.id, action = Actions.PRESENTED, version = card.version))
     }
 
     fun dismissNotice(opId: String) = update { s -> s.copy(notices = s.notices.filterNot { it.opId == opId }) }

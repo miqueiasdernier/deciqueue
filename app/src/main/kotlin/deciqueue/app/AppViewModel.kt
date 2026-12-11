@@ -189,6 +189,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     "O relé recusou: ${e.code}"
                 } catch (e: IOException) {
                     "Sem conexão com o relé. Tente de novo."
+                } catch (e: java.net.URISyntaxException) {
+                    "Endereço do relé inválido. Exemplo: https://relé.exemplo.com"
+                } catch (e: IllegalArgumentException) {
+                    if (e.message?.contains("https") == true) "O relé precisa usar https (http só vale para 127.0.0.1, em testes)."
+                    else e.message ?: e.toString()
                 } catch (e: Exception) {
                     e.message ?: e.toString()
                 }
