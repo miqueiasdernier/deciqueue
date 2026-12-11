@@ -12,8 +12,15 @@ relay, encrypted end to end with a key that never leaves the link.
 Status: **0.2**. Connection by link, accept or decline, the client's cards in
 the client's order with one card on the desk, answering by option or by free
 text, skip, snooze, star, asking for context, decks, one-time URLs for
-protected links, and an offline outbox. Push notifications, QR, audio and
-complements come next.
+protected links, an offline outbox, and notifications while the app is
+closed. QR, audio and complements come next.
+
+Notifications never carry content through a third party. The relay posts a
+body-less wake-up to a [UnifiedPush](https://unifiedpush.org) endpoint (a
+distributor the person picks, such as ntfy, which can be self-hosted); the
+app then reads its encrypted mailboxes and builds the notification on the
+phone. Without a distributor, a background check every 15 minutes does the
+same with no third party at all.
 
 ## Layout
 
