@@ -86,7 +86,8 @@ exchanges it:
 ```
 
 - `kind`: `choice` (pick one option, free text allowed when the source
-  accepts it), `yes_no` (options `yes`/`no`), `open` (free text), `read`
+  accepts it), `yes_no` (exactly two options, the affirmative first; their
+  ids are the source's), `open` (free text), `read`
   (open `link`, then answer `read`).
 - `urgency`: `now` | `today` | `week` | `whenever`. `effort`: `quick` |
   `medium` | `long`.

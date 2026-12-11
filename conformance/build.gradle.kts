@@ -15,8 +15,8 @@ dependencies {
 
 tasks.test {
     useJUnitPlatform()
-    // Point the suite at a real source: -Pdq.base=… -Pdq.fixture=… (see README).
-    listOf("dq.base", "dq.fixture").forEach { k ->
+    // Run the suite against OpenPoet too: -Pdq.openpoet=http://127.0.0.1:8080
+    listOf("dq.openpoet").forEach { k ->
         project.findProperty(k)?.let { systemProperty(k, it) }
     }
 }

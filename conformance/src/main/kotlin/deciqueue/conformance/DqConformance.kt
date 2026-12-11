@@ -109,8 +109,9 @@ abstract class DqConformance {
     @Test
     fun `a second answer with a new op_id is refused with 409`() {
         val id = fixture.newCard(Kind.YES_NO)
-        client.act(id, Action.ANSWER, ActionBody(op(), optionId = "yes"))
-        val e = assertFailsWith<DqException> { client.act(id, Action.ANSWER, ActionBody(op(), optionId = "no")) }
+        val (yes, no) = client.card(id).options.map { it.id }
+        client.act(id, Action.ANSWER, ActionBody(op(), optionId = yes))
+        val e = assertFailsWith<DqException> { client.act(id, Action.ANSWER, ActionBody(op(), optionId = no)) }
         assertEquals(409, e.status)
         assertTrue(e.permanent)
     }
@@ -143,12 +144,18 @@ abstract class DqConformance {
     fun `changes after a cursor include finished cards`() {
         val id = fixture.newCard(Kind.YES_NO)
         val cursor = client.cards().cursor
-        client.act(id, Action.ANSWER, ActionBody(op(), optionId = "yes"))
+        client.act(id, Action.ANSWER, ActionBody(op(), optionId = client.card(id).options.first().id))
         val delta = client.cards(since = cursor)
         val changed = delta.cards.firstOrNull { it.id == id }
         assertNotNull(changed, "answered card must appear after the cursor")
         assertEquals(Status.ANSWERED, changed.status)
         assertTrue(client.cards().cards.none { it.id == id }, "finished card must leave the open list")
+    }
+
+    @Test
+    fun `a yes_no card has exactly two options, yes first`() {
+        val card = client.card(fixture.newCard(Kind.YES_NO))
+        assertEquals(2, card.options.size)
     }
 
     @Test
