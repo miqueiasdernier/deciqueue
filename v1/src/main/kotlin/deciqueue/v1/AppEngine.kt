@@ -351,9 +351,9 @@ class AppEngine(
             Type.RESULT -> e.bodyAs(Result.serializer()).let { r ->
                 val withCard = r.card?.let { withCard(c, it) } ?: c
                 val cardId = r.card?.id ?: state().awaiting[r.opId]?.cardId
-                // Refused, or skipped to the back: the card comes back. Otherwise it stays hidden until the client moves it.
-                val skipped = state().awaiting[r.opId]?.action == Actions.SKIP
-                if ((!r.ok || skipped) && cardId != null) withCard.copy(hidden = withCard.hidden - cardId) else withCard
+                // Refused: the card comes back at once. Otherwise (skipped to the back included) it stays hidden
+                // until the client's next queue says where it goes; the old queue still has it on the desk.
+                if (!r.ok && cardId != null) withCard.copy(hidden = withCard.hidden - cardId) else withCard
             }
             else -> c
         }
@@ -370,9 +370,9 @@ class AppEngine(
         val old = c.cards[card.id]
         if (old != null && old.version > card.version) return c
         if (card.finished) return c.copy(cards = c.cards - card.id, hidden = c.hidden - card.id)
-        // A new version (the owner replied with context, the card came back) is shown again.
-        val hidden = if (old != null && card.version > old.version) c.hidden - card.id else c.hidden
-        return c.copy(cards = c.cards + (card.id to card), hidden = hidden)
+        // A hidden card stays hidden on a new version: only the next queue (sent whenever the order
+        // changes, §4.4) brings it back, where the client put it.
+        return c.copy(cards = c.cards + (card.id to card))
     }
 
     private fun result(connectionId: String, e: Envelope) {

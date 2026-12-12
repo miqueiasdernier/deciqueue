@@ -187,4 +187,21 @@ class AppEngineTest {
         assertEquals("a", app.connection(c.id)!!.desk?.id)
         assertEquals(listOf("a"), app.connection(c.id)!!.ordered.map { it.id })
     }
+
+    @Test
+    fun `a skipped card does not flash back on the desk before the client's new queue`() {
+        val (c, client) = paired()
+        app.accept(c.id)
+        app.act(c.id, Action(cardId = "b", action = Actions.SKIP, version = 1))
+        val op = client.actions().single().opId
+        // The client answers with the new version first; its new queue comes in a second message.
+        client.send(Type.RESULT, Result.serializer(), Result(op, true, card = card("b", version = 2)))
+        client.send(Type.CARD, Card.serializer(), card("b", version = 2))
+        app.sync(c.id)
+        assertEquals("a", app.connection(c.id)!!.desk?.id)
+        client.send(Type.QUEUE, Queue.serializer(), Queue(order = listOf("a", "b"), onDesk = "a"))
+        app.sync(c.id)
+        assertEquals(listOf("a", "b"), app.connection(c.id)!!.ordered.map { it.id })
+        assertEquals("a", app.connection(c.id)!!.desk?.id)
+    }
 }
