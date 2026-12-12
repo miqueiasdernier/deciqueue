@@ -231,6 +231,16 @@ class AppEngine(
         return action
     }
 
+    /**
+     * Turns a recording into text through the relay of [connectionId]. The
+     * audio passes the relay and its transcription service and is not kept;
+     * the text is what the person then sends, marked from_audio.
+     */
+    fun transcribe(connectionId: String, audio: ByteArray, contentType: String): String {
+        val c = connection(connectionId) ?: error("unknown connection")
+        return relayFor(c.relay).transcribe(c.mailbox, c.appToken, audio, contentType).trim()
+    }
+
     /** Reports a card as shown, once per version, when the client wants to know. */
     fun presented(connectionId: String, card: Card) {
         // Check and record in one step: the screen may ask twice at the same time.
