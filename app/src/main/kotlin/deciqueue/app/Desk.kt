@@ -1,0 +1,526 @@
+package deciqueue.app
+
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.view.HapticFeedbackConstants
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowForward
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DateRange
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
+import deciqueue.v1.Actions
+import deciqueue.v1.ConnectionStatus
+import deciqueue.v1.Kinds
+import deciqueue.v1.States
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlin.math.abs
+import kotlin.math.min
+import kotlin.math.sign
+
+/*
+ * The desk as a cascade (UI proposal C): the card on the desk whole at the top,
+ * the rest of the queue below it as colored strips. Dragging the top card to
+ * either side skips it; answering is only ever a tap on a button.
+ */
+
+private val Strip = 44.dp
+private const val STRIPS = 4
+private val CardShape = RoundedCornerShape(22.dp)
+
+fun urgencyColor(u: String) = when (u) {
+    "now" -> Color(0xFFE5484D)
+    "today" -> Color(0xFFF59F00)
+    "week" -> Color(0xFF12B886)
+    else -> Color(0xFF868E96)
+}
+
+fun urgencyText(u: String) = when (u) { "now" -> "agora"; "today" -> "hoje"; "week" -> "esta semana"; else -> "quando der" }
+
+private fun kindText(k: String) = when (k) { Kinds.YES_NO -> "sim ou não"; Kinds.CHOICE -> "escolha"; Kinds.READ -> "ler e responder"; else -> "texto livre" }
+
+/** The top card's motion, shared by the card and the buttons that make it leave. */
+private class Motion {
+    val drag = Animatable(0f)
+    val lift = Animatable(0f)
+}
+
+private fun thresholdFeedback() = if (Build.VERSION.SDK_INT >= 34) HapticFeedbackConstants.GESTURE_THRESHOLD_ACTIVATE else HapticFeedbackConstants.CLOCK_TICK
+private fun confirmFeedback() = if (Build.VERSION.SDK_INT >= 30) HapticFeedbackConstants.CONFIRM else HapticFeedbackConstants.VIRTUAL_KEY
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun DeskScreen(state: UiState, vm: AppViewModel) {
+    val top = state.desk
+    val cards = remember(state) { top?.let { d -> listOf(d) + state.all.filter { it.key != d.key } }.orEmpty() }
+    val active = state.connections.filter { it.status == ConnectionStatus.ACTIVE }
+    val loading = active.isNotEmpty() && active.all { it.queue == null && it.cards.isEmpty() }
+    var details by remember { mutableStateOf(false) }
+    val motion = remember(top?.key) { Motion() }
+    val scope = rememberCoroutineScope()
+    val view = LocalView.current
+
+    // Makes the top card rise and fade, then acts; if the card stays (the action failed), it comes back.
+    val leave: (() -> Unit) -> Unit = { action ->
+        details = false
+        view.performHapticFeedback(confirmFeedback())
+        scope.launch {
+            motion.lift.animateTo(1f, tween(220))
+            action()
+            delay(1500)
+            motion.lift.animateTo(0f, spring())
+        }
+    }
+    val skip: () -> Unit = {
+        top?.let { c ->
+            details = false
+            scope.launch {
+                motion.drag.animateTo(1400f, spring(stiffness = Spring.StiffnessMediumLow))
+                view.performHapticFeedback(confirmFeedback())
+                vm.skip(c)
+                delay(1500)
+                motion.drag.snapTo(0f)
+            }
+        }
+    }
+
+    top?.let { c -> LaunchedEffect(c.key, c.card.version) { vm.presented(c) } }
+    LaunchedEffect(top?.key) { if (top == null) details = false }
+
+    Column(Modifier.fillMaxSize()) {
+        DeckChips(state, vm, cards.size)
+        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().clipToBounds().padding(top = 4.dp)) {
+            val cardHeight = (maxHeight - Strip * STRIPS - 16.dp).coerceIn(190.dp, 380.dp)
+            when {
+                loading -> LoadingCascade(cardHeight)
+                cards.isEmpty() -> EmptyDesk()
+                else -> Box(Modifier.fillMaxSize()) {
+                    cards.take(STRIPS + 1).forEachIndexed { i, c ->
+                        key(c.key) {
+                            CascadeCard(c, i, cardHeight, if (i == 0) motion else null, vm,
+                                onOpen = { details = true }, onSkip = { vm.skip(c) })
+                        }
+                    }
+                }
+            }
+        }
+        if (top != null) ActionBar(top, vm, leave, skip, onDetails = { details = true })
+    }
+
+    if (details && top != null) {
+        ModalBottomSheet(onDismissRequest = { details = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+            CardDetails(top, vm, leave, onClose = { details = false })
+        }
+    }
+}
+
+@Composable
+private fun DeckChips(state: UiState, vm: AppViewModel, count: Int) {
+    var chosen by rememberSaveable { mutableStateOf("all") }
+    val decks = state.connections
+        .filter { it.status == ConnectionStatus.ACTIVE && it.supports(Actions.OPEN) }
+        .flatMap { c -> c.queue?.decks.orEmpty().filter { it.flow }.map { c to it } }
+    Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text("$count na fila", Modifier.padding(end = 8.dp).testTag("queue-count"),
+            style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            items(decks, key = { (c, d) -> c.id + "/" + d.id }) { (c, d) ->
+                val id = c.id + "/" + d.id
+                FilterChip(
+                    selected = chosen == id || (chosen == "all" && d.id == "all"),
+                    onClick = { chosen = id; vm.openDeck(c, d.id) },
+                    label = { Text("${deckLabel(d.id, d.label)} ${d.count}") },
+                    modifier = Modifier.testTag("deck-${d.id}"),
+                )
+            }
+        }
+    }
+}
+
+/** Card look: two thin edges under it for thickness, a soft shadow, the surface. */
+private fun Modifier.cardSurface(edge: Color, surface: Color, elevation: Dp) = this
+    .shadow(elevation, CardShape, clip = false)
+    .drawBehind {
+        val r = CornerRadius(22.dp.toPx())
+        drawRoundRect(edge.copy(alpha = 0.5f), topLeft = Offset(0f, 2.dp.toPx()), size = size, cornerRadius = r)
+        drawRoundRect(edge, topLeft = Offset(0f, 1.dp.toPx()), size = size, cornerRadius = r)
+    }
+    .clip(CardShape)
+    .background(surface)
+
+@Composable
+private fun CascadeCard(
+    c: DeskCard, index: Int, cardHeight: Dp, shared: Motion?, vm: AppViewModel,
+    onOpen: () -> Unit, onSkip: () -> Unit,
+) {
+    val motion = shared ?: remember { Motion() }
+    val top = index == 0
+    val scope = rememberCoroutineScope()
+    val view = LocalView.current
+    val density = LocalDensity.current
+    val canSkip = c.connection.supports(Actions.SKIP)
+    val threshold = with(density) { 96.dp.toPx() }
+
+    val y by animateDpAsState(if (top) 0.dp else cardHeight + 12.dp + Strip * (index - 1),
+        spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow), label = "y")
+    val scale by animateFloatAsState(1f - 0.02f * index, spring(dampingRatio = 0.8f), label = "scale")
+    val enter = remember { Animatable(1f) }
+    LaunchedEffect(Unit) {
+        delay(index * 60L)
+        enter.animateTo(0f, spring(dampingRatio = 0.8f, stiffness = Spring.StiffnessLow))
+    }
+    var armed by remember { mutableStateOf(false) }
+
+    val gesture = if (!top) Modifier else Modifier.pointerInput(c.key, canSkip) {
+        val tracker = VelocityTracker()
+        detectHorizontalDragGestures(
+            onDragStart = { tracker.resetTracking(); armed = false },
+            onDragEnd = {
+                val v = tracker.calculateVelocity().x
+                val x = motion.drag.value
+                scope.launch {
+                    if (canSkip && (abs(x) >= threshold || (abs(x) > threshold / 3 && abs(v) > 1500f))) {
+                        val dir = if (x != 0f) sign(x) else sign(v)
+                        motion.drag.animateTo(dir * size.width * 1.3f, spring(stiffness = Spring.StiffnessMediumLow), initialVelocity = v)
+                        view.performHapticFeedback(confirmFeedback())
+                        onSkip()
+                        delay(1500)
+                        motion.drag.snapTo(0f)
+                    } else {
+                        motion.drag.animateTo(0f, spring(dampingRatio = 0.55f, stiffness = 380f), initialVelocity = v)
+                    }
+                }
+            },
+            onDragCancel = { scope.launch { motion.drag.animateTo(0f, spring()) } },
+        ) { change, amount ->
+            change.consume()
+            tracker.addPosition(change.uptimeMillis, change.position)
+            val next = motion.drag.value + if (canSkip) amount else amount * 0.3f
+            scope.launch { motion.drag.snapTo(next) }
+            val past = canSkip && abs(next) >= threshold
+            if (past != armed) {
+                armed = past
+                if (past) view.performHapticFeedback(thresholdFeedback())
+            }
+        }
+    }
+
+    val colors = MaterialTheme.colorScheme
+    Box(
+        Modifier
+            .zIndex(if (top) 100f else index.toFloat())
+            .fillMaxWidth()
+            .height(cardHeight)
+            .graphicsLayer {
+                translationY = y.toPx() + enter.value * 900.dp.toPx() - motion.lift.value * 170.dp.toPx()
+                translationX = motion.drag.value
+                rotationZ = motion.drag.value / size.width * 6f
+                val s = scale * (1f - 0.12f * motion.lift.value)
+                scaleX = s; scaleY = s
+                alpha = 1f - motion.lift.value
+            }
+            .then(gesture)
+            .cardSurface(colors.outlineVariant, colors.surfaceContainerLowest, if (top) 10.dp else 4.dp)
+            .clickable { if (top) onOpen() else vm.pick(c) }
+            .semantics {
+                if (top && canSkip) customActions = listOf(CustomAccessibilityAction("Pular") { onSkip(); true })
+            }
+            .testTag(if (top) "desk-card" else "strip-${c.card.ref}"),
+    ) {
+        CardFace(c, top)
+        if (top) {
+            Text("PULAR",
+                Modifier.align(Alignment.TopCenter).padding(top = 60.dp)
+                    .graphicsLayer {
+                        alpha = min(1f, abs(motion.drag.value) / threshold)
+                        rotationZ = -10f
+                    }
+                    .background(colors.surfaceContainerLowest, RoundedCornerShape(8.dp))
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                color = colors.onSurfaceVariant, fontWeight = FontWeight.ExtraBold,
+                style = MaterialTheme.typography.titleLarge)
+        }
+    }
+}
+
+@Composable
+private fun CardFace(c: DeskCard, top: Boolean) {
+    val card = c.card
+    Column(Modifier.fillMaxSize()) {
+        Row(
+            Modifier.fillMaxWidth().height(Strip).background(urgencyColor(card.urgency)).padding(horizontal = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text((if (card.important) "★ " else "") + card.ref + " · " + card.question,
+                Modifier.weight(1f), color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+            Text(urgencyText(card.urgency), Modifier.padding(start = 8.dp), color = Color.White,
+                style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, maxLines = 1)
+        }
+        Column(Modifier.weight(1f).fillMaxWidth().padding(16.dp)) {
+            Text(card.question, Modifier.then(if (top) Modifier.testTag("question") else Modifier),
+                style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold,
+                maxLines = 6, overflow = TextOverflow.Ellipsis)
+            Spacer(Modifier.weight(1f))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text(listOfNotNull(c.connection.clientName, card.front).joinToString(" · "),
+                    Modifier.weight(1f), style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(kindText(card.kind) + if (card.overdue) " · atrasado" else "",
+                    style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ActionBar(c: DeskCard, vm: AppViewModel, leave: (() -> Unit) -> Unit, skip: () -> Unit, onDetails: () -> Unit) {
+    val card = c.card
+    val conn = c.connection
+    val yesNo = card.kind == Kinds.YES_NO && card.options.size == 2
+    var snoozing by remember(c.key) { mutableStateOf(false) }
+    Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.SpaceAround) {
+        if (yesNo) {
+            val no = card.options.firstOrNull { it.id == "no" } ?: card.options[1]
+            BarButton(Icons.Default.Close, no.label, "bar-option-${no.id}", MaterialTheme.colorScheme.error) { leave { vm.answerOption(c, no.id) } }
+        }
+        if (conn.supports(Actions.SNOOZE)) Box {
+            BarButton(Icons.Default.DateRange, "Adiar", "bar-snooze") { snoozing = true }
+            DropdownMenu(expanded = snoozing, onDismissRequest = { snoozing = false }) {
+                listOf(60 to "Por 1 hora", 240 to "Por 4 horas", 1440 to "Até amanhã").forEach { (m, label) ->
+                    DropdownMenuItem(text = { Text(label) }, onClick = { snoozing = false; leave { vm.snooze(c, m) } },
+                        modifier = Modifier.testTag("bar-snooze-$m"))
+                }
+            }
+        }
+        BarButton(Icons.Default.Info, "Detalhes", "bar-details") { onDetails() }
+        if (conn.supports(Actions.SKIP)) BarButton(Icons.Default.ArrowForward, "Pular", "bar-skip") { skip() }
+        if (yesNo) {
+            val yes = card.options.firstOrNull { it.id == "yes" } ?: card.options[0]
+            BarButton(Icons.Default.Check, yes.label, "bar-option-${yes.id}", Color(0xFF2B9A66)) { leave { vm.answerOption(c, yes.id) } }
+        } else {
+            BarButton(Icons.Default.Edit, "Responder", "bar-answer", MaterialTheme.colorScheme.primary) { onDetails() }
+        }
+    }
+}
+
+@Composable
+private fun BarButton(icon: ImageVector, label: String, tag: String, tint: Color = Color.Unspecified, onClick: () -> Unit) {
+    val color = if (tint == Color.Unspecified) MaterialTheme.colorScheme.onSurfaceVariant else tint
+    Column(
+        Modifier.clip(RoundedCornerShape(12.dp)).clickable(onClick = onClick).padding(horizontal = 8.dp, vertical = 6.dp).testTag(tag),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Icon(icon, contentDescription = label, tint = color)
+        Text(label, style = MaterialTheme.typography.labelSmall, color = color, maxLines = 1)
+    }
+}
+
+/** Everything about the card, in the sheet; the answers live here and in the bar. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun CardDetails(c: DeskCard, vm: AppViewModel, leave: (() -> Unit) -> Unit, onClose: () -> Unit) {
+    var text by remember(c.key) { mutableStateOf("") }
+    var asking by remember(c.key) { mutableStateOf(false) }
+    val card = c.card
+    val conn = c.connection
+    val context = LocalContext.current
+    Column(
+        Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(listOfNotNull(card.ref, conn.clientName, card.front, card.owner, urgencyText(card.urgency), if (card.overdue) "atrasado" else null)
+            .joinToString(" · "), style = MaterialTheme.typography.labelMedium, modifier = Modifier.testTag("card-meta"))
+        Text((if (card.important) "★ " else "") + card.question, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        card.context?.let { Section("Contexto", it) }
+        card.blocks?.let { Section("Bloqueia", it) }
+        card.authorizes?.let { Section("A resposta autoriza", it) }
+        card.contextRequest?.let { r ->
+            Section("Você pediu", r.text)
+            r.reply?.let { Text("Resposta: $it", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.testTag("context-reply")) }
+        }
+        card.link?.let { l ->
+            OutlinedButton(onClick = {
+                if (l.protected && conn.supports(Actions.OPEN_LINK)) vm.openLink(c)
+                else runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(l.url))) }
+            }, modifier = Modifier.fillMaxWidth().testTag("open-link")) {
+                Text("Abrir: ${l.label ?: "documento"}" + (l.readMinutes?.let { " (~$it min)" } ?: ""))
+            }
+        }
+        // Options answer by option only; free text answers by text only.
+        card.options.forEach { o ->
+            Button(onClick = { leave { vm.answerOption(c, o.id) } }, modifier = Modifier.fillMaxWidth().testTag("option-${o.id}")) {
+                Column {
+                    Text(if (o.recommended) "${o.label}  (recomendada)" else o.label)
+                    o.consequence?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                }
+            }
+        }
+        if (card.kind != Kinds.YES_NO) {
+            OutlinedTextField(text, { text = it }, Modifier.fillMaxWidth().testTag("answer-text"),
+                label = { Text(if (card.kind == Kinds.OPEN) "Resposta" else "Outra resposta (texto livre)") }, minLines = 2)
+            Button(onClick = { val t = text; leave { vm.answerText(c, t) } }, enabled = text.isNotBlank(), modifier = Modifier.testTag("send-text")) { Text("Enviar texto") }
+        }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (conn.supports(Actions.SKIP)) OutlinedButton(onClick = { leave { vm.skip(c) } }, modifier = Modifier.testTag("skip")) { Text("Pular") }
+            if (conn.supports(Actions.SNOOZE)) {
+                OutlinedButton(onClick = { leave { vm.snooze(c, 60) } }, modifier = Modifier.testTag("snooze-1h")) { Text("Adiar 1h") }
+                OutlinedButton(onClick = { leave { vm.snooze(c, 240) } }, modifier = Modifier.testTag("snooze")) { Text("Adiar 4h") }
+                OutlinedButton(onClick = { leave { vm.snooze(c, 1440) } }, modifier = Modifier.testTag("snooze-1d")) { Text("Amanhã") }
+            }
+            if (conn.supports(Actions.MARK)) OutlinedButton(onClick = { vm.mark(c) }, modifier = Modifier.testTag("mark")) {
+                Text(if (card.important) "Tirar estrela" else "Estrela")
+            }
+            if (conn.supports(Actions.REQUEST_CONTEXT) && card.canRequestContext && card.status != States.AWAITING_CONTEXT) {
+                OutlinedButton(onClick = { asking = !asking }, modifier = Modifier.testTag("ask-context")) { Text("Pedir contexto") }
+            }
+        }
+        if (asking) {
+            var question by remember(c.key) { mutableStateOf("") }
+            OutlinedTextField(question, { question = it }, Modifier.fillMaxWidth().testTag("context-text"), label = { Text("O que falta para decidir?") }, minLines = 2)
+            Button(onClick = { val q = question; leave { vm.requestContext(c, q) } }, enabled = question.isNotBlank(), modifier = Modifier.testTag("send-context")) { Text("Pedir") }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            TextButton(onClick = onClose, modifier = Modifier.testTag("close-details")) { Text("Fechar") }
+            if (vm.state.value.picked != null) TextButton(onClick = { onClose(); vm.pick(null) }) { Text("Voltar à mesa") }
+        }
+    }
+}
+
+@Composable
+private fun Section(title: String, body: String) {
+    Column {
+        Text(title.uppercase(), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(body, style = MaterialTheme.typography.bodyMedium)
+    }
+}
+
+@Composable
+private fun EmptyDesk() {
+    val pop = remember { Animatable(0.6f) }
+    LaunchedEffect(Unit) { pop.animateTo(1f, spring(dampingRatio = 0.45f, stiffness = Spring.StiffnessLow)) }
+    val green = urgencyColor("week")
+    Column(Modifier.fillMaxSize().testTag("empty"), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+        Box(
+            Modifier.size(88.dp).graphicsLayer { scaleX = pop.value; scaleY = pop.value; alpha = min(1f, (pop.value - 0.6f) * 2.5f) }
+                .background(green.copy(alpha = 0.18f), CircleShape),
+            contentAlignment = Alignment.Center,
+        ) { Icon(Icons.Default.Check, contentDescription = null, tint = green, modifier = Modifier.size(44.dp)) }
+        Spacer(Modifier.height(12.dp))
+        Text("Tudo decidido", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        Text("Os novos cards aparecem aqui.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+/** Grey cards with a sweep of light, only while the first queue has not arrived. */
+@Composable
+private fun LoadingCascade(cardHeight: Dp) {
+    val shift by rememberInfiniteTransition(label = "loading")
+        .animateFloat(-1f, 2f, infiniteRepeatable(tween(1100, easing = LinearEasing), RepeatMode.Restart), label = "shift")
+    val colors = MaterialTheme.colorScheme
+    Box(Modifier.fillMaxSize().testTag("loading")) {
+        repeat(3) { i ->
+            Box(
+                Modifier.zIndex(if (i == 0) 100f else i.toFloat()).fillMaxWidth().height(cardHeight)
+                    .graphicsLayer { translationY = (if (i == 0) 0.dp else cardHeight + 12.dp + Strip * (i - 1)).toPx(); scaleX = 1f - 0.02f * i; scaleY = scaleX }
+                    .cardSurface(colors.outlineVariant, colors.surfaceContainerLowest, 4.dp)
+                    .drawBehind {
+                        val w = size.width
+                        drawRect(Brush.linearGradient(
+                            listOf(Color.Transparent, colors.onSurface.copy(alpha = 0.06f), Color.Transparent),
+                            start = Offset(w * shift, 0f), end = Offset(w * (shift + 0.6f), size.height)))
+                    },
+            ) {
+                Column {
+                    Box(Modifier.fillMaxWidth().height(Strip).background(colors.surfaceVariant))
+                    Box(Modifier.padding(16.dp).fillMaxWidth(0.8f).height(14.dp).background(colors.surfaceVariant, RoundedCornerShape(7.dp)))
+                    Box(Modifier.padding(horizontal = 16.dp).fillMaxWidth(0.55f).height(14.dp).background(colors.surfaceVariant, RoundedCornerShape(7.dp)))
+                }
+            }
+        }
+    }
+}

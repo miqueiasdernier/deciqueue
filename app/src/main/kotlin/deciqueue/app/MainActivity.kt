@@ -40,6 +40,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.dynamicDarkColorScheme
+import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -73,7 +75,15 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
-            MaterialTheme(colorScheme = if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()) {
+            val dark = isSystemInDarkTheme()
+            // The system's own colors (Android 12+), else the Material defaults.
+            val scheme = when {
+                Build.VERSION.SDK_INT >= 31 && dark -> dynamicDarkColorScheme(this)
+                Build.VERSION.SDK_INT >= 31 -> dynamicLightColorScheme(this)
+                dark -> darkColorScheme()
+                else -> lightColorScheme()
+            }
+            MaterialTheme(colorScheme = scheme) {
                 Surface(Modifier.fillMaxSize().semantics { testTagsAsResourceId = true }) {
                     App(vm)
                 }
@@ -303,84 +313,8 @@ fun deckLabel(id: String, label: String) = when (id) {
     else -> label
 }
 
-private fun urgencyText(u: String) = when (u) { "now" -> "agora"; "today" -> "hoje"; "week" -> "esta semana"; else -> "quando der" }
 private fun statusText(s: String) = when (s) {
     States.SNOOZED -> "adiado"
     States.AWAITING_CONTEXT -> "esperando contexto"
     else -> null
-}
-
-@Composable
-fun DeskScreen(state: UiState, vm: AppViewModel) {
-    val c = state.desk
-    if (c == null) {
-        Text("Nada para decidir agora.", Modifier.testTag("empty"))
-        return
-    }
-    LaunchedEffect(c.key, c.card.version) { vm.presented(c) }
-    CardView(c, vm)
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-fun CardView(c: DeskCard, vm: AppViewModel) {
-    var text by remember(c.key) { mutableStateOf("") }
-    var asking by remember(c.key) { mutableStateOf(false) }
-    val card = c.card
-    val conn = c.connection
-    val uri = LocalContext.current
-    Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(listOfNotNull(card.ref, conn.clientName, card.front, card.owner, urgencyText(card.urgency), if (card.overdue) "atrasado" else null)
-            .joinToString(" · "), style = MaterialTheme.typography.labelMedium, modifier = Modifier.testTag("card-meta"))
-        Text((if (card.important) "★ " else "") + card.question, style = MaterialTheme.typography.titleLarge, modifier = Modifier.testTag("question"))
-        card.context?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
-        card.blocks?.let { Text("Bloqueia: $it", style = MaterialTheme.typography.bodySmall) }
-        card.authorizes?.let { Text("A resposta autoriza: $it", style = MaterialTheme.typography.bodySmall) }
-        card.contextRequest?.let { r ->
-            Text("Você pediu: ${r.text}", style = MaterialTheme.typography.bodySmall)
-            r.reply?.let { Text("Resposta: $it", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.testTag("context-reply")) }
-        }
-        card.link?.let { l ->
-            OutlinedButton(onClick = {
-                if (l.protected && conn.supports(Actions.OPEN_LINK)) vm.openLink(c)
-                else runCatching { uri.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(l.url))) }
-            }, modifier = Modifier.fillMaxWidth().testTag("open-link")) {
-                Text("Abrir: ${l.label ?: "documento"}" + (l.readMinutes?.let { " (~$it min)" } ?: ""))
-            }
-        }
-        // Options answer by option only; free text answers by text only (the D-33 lesson).
-        card.options.forEach { o ->
-            Button(onClick = { vm.answerOption(c, o.id) }, modifier = Modifier.fillMaxWidth().testTag("option-${o.id}")) {
-                Column {
-                    Text(if (o.recommended) "${o.label}  (recomendada)" else o.label)
-                    o.consequence?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-                }
-            }
-        }
-        if (card.kind != Kinds.YES_NO) {
-            OutlinedTextField(text, { text = it }, Modifier.fillMaxWidth().testTag("answer-text"),
-                label = { Text(if (card.kind == Kinds.OPEN) "Resposta" else "Outra resposta (texto livre)") }, minLines = 2)
-            Button(onClick = { vm.answerText(c, text) }, enabled = text.isNotBlank(), modifier = Modifier.testTag("send-text")) { Text("Enviar texto") }
-        }
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (conn.supports(Actions.SKIP)) OutlinedButton(onClick = { vm.skip(c) }, modifier = Modifier.testTag("skip")) { Text("Pular") }
-            if (conn.supports(Actions.SNOOZE)) {
-                OutlinedButton(onClick = { vm.snooze(c, 60) }, modifier = Modifier.testTag("snooze-1h")) { Text("Adiar 1h") }
-                OutlinedButton(onClick = { vm.snooze(c, 240) }, modifier = Modifier.testTag("snooze")) { Text("Adiar 4h") }
-                OutlinedButton(onClick = { vm.snooze(c, 1440) }, modifier = Modifier.testTag("snooze-1d")) { Text("Amanhã") }
-            }
-            if (conn.supports(Actions.MARK)) OutlinedButton(onClick = { vm.mark(c) }, modifier = Modifier.testTag("mark")) {
-                Text(if (card.important) "Tirar estrela" else "Estrela")
-            }
-            if (conn.supports(Actions.REQUEST_CONTEXT) && card.canRequestContext && card.status != States.AWAITING_CONTEXT) {
-                OutlinedButton(onClick = { asking = !asking }, modifier = Modifier.testTag("ask-context")) { Text("Pedir contexto") }
-            }
-        }
-        if (asking) {
-            var question by remember(c.key) { mutableStateOf("") }
-            OutlinedTextField(question, { question = it }, Modifier.fillMaxWidth().testTag("context-text"), label = { Text("O que falta para decidir?") }, minLines = 2)
-            Button(onClick = { vm.requestContext(c, question) }, enabled = question.isNotBlank(), modifier = Modifier.testTag("send-context")) { Text("Pedir") }
-        }
-        if (vm.state.value.picked != null) TextButton(onClick = { vm.pick(null) }) { Text("Voltar à mesa") }
-    }
 }
