@@ -69,7 +69,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
@@ -77,6 +76,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
@@ -87,6 +87,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -112,6 +113,10 @@ private val Strip = 44.dp
 private const val STRIPS = 4
 private val CardShape = RoundedCornerShape(22.dp)
 
+/** A card is lighter than the page in both themes, so it reads as an object on the table. */
+private fun cardColor(c: androidx.compose.material3.ColorScheme) =
+    if (c.background.luminance() < 0.5f) c.surfaceContainerHighest else c.surfaceContainerLowest
+
 fun urgencyColor(u: String) = when (u) {
     "now" -> Color(0xFFE5484D)
     "today" -> Color(0xFFF59F00)
@@ -132,7 +137,7 @@ private class Motion {
 private fun thresholdFeedback() = if (Build.VERSION.SDK_INT >= 34) HapticFeedbackConstants.GESTURE_THRESHOLD_ACTIVATE else HapticFeedbackConstants.CLOCK_TICK
 private fun confirmFeedback() = if (Build.VERSION.SDK_INT >= 30) HapticFeedbackConstants.CONFIRM else HapticFeedbackConstants.VIRTUAL_KEY
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
 fun DeskScreen(state: UiState, vm: AppViewModel) {
     val top = state.desk
@@ -173,12 +178,12 @@ fun DeskScreen(state: UiState, vm: AppViewModel) {
 
     Column(Modifier.fillMaxSize()) {
         DeckChips(state, vm, cards.size)
-        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().clipToBounds().padding(top = 4.dp)) {
-            val cardHeight = (maxHeight - Strip * STRIPS - 16.dp).coerceIn(190.dp, 380.dp)
+        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().padding(top = 4.dp)) {
+            val cardHeight = (maxHeight - Strip * STRIPS - 16.dp).coerceIn(190.dp, 300.dp)
             when {
                 loading -> LoadingCascade(cardHeight)
                 cards.isEmpty() -> EmptyDesk()
-                else -> Box(Modifier.fillMaxSize()) {
+                else -> Box(Modifier.fillMaxSize().padding(horizontal = 6.dp)) {
                     cards.take(STRIPS + 1).forEachIndexed { i, c ->
                         key(c.key) {
                             CascadeCard(c, i, cardHeight, if (i == 0) motion else null, vm,
@@ -193,7 +198,10 @@ fun DeskScreen(state: UiState, vm: AppViewModel) {
 
     if (details && top != null) {
         ModalBottomSheet(onDismissRequest = { details = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-            CardDetails(top, vm, leave, onClose = { details = false })
+            // The sheet is its own window: expose the test tags there too.
+            Box(Modifier.semantics { testTagsAsResourceId = true }) {
+                CardDetails(top, vm, leave, onClose = { details = false })
+            }
         }
     }
 }
@@ -304,7 +312,7 @@ private fun CascadeCard(
                 alpha = 1f - motion.lift.value
             }
             .then(gesture)
-            .cardSurface(colors.outlineVariant, colors.surfaceContainerLowest, if (top) 10.dp else 4.dp)
+            .cardSurface(colors.outlineVariant, cardColor(colors), if (top) 10.dp else 4.dp)
             .clickable { if (top) onOpen() else vm.pick(c) }
             .semantics {
                 if (top && canSkip) customActions = listOf(CustomAccessibilityAction("Pular") { onSkip(); true })
@@ -319,7 +327,7 @@ private fun CascadeCard(
                         alpha = min(1f, abs(motion.drag.value) / threshold)
                         rotationZ = -10f
                     }
-                    .background(colors.surfaceContainerLowest, RoundedCornerShape(8.dp))
+                    .background(cardColor(colors), RoundedCornerShape(8.dp))
                     .padding(horizontal = 12.dp, vertical = 4.dp),
                 color = colors.onSurfaceVariant, fontWeight = FontWeight.ExtraBold,
                 style = MaterialTheme.typography.titleLarge)
@@ -363,7 +371,8 @@ private fun ActionBar(c: DeskCard, vm: AppViewModel, leave: (() -> Unit) -> Unit
     val conn = c.connection
     val yesNo = card.kind == Kinds.YES_NO && card.options.size == 2
     var snoozing by remember(c.key) { mutableStateOf(false) }
-    Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.SpaceAround) {
+    // Opaque and in front: the last cards of the cascade slide under it.
+    Row(Modifier.zIndex(1f).fillMaxWidth().background(MaterialTheme.colorScheme.surface).padding(top = 8.dp), horizontalArrangement = Arrangement.SpaceAround) {
         if (yesNo) {
             val no = card.options.firstOrNull { it.id == "no" } ?: card.options[1]
             BarButton(Icons.Default.Close, no.label, "bar-option-${no.id}", MaterialTheme.colorScheme.error) { leave { vm.answerOption(c, no.id) } }
@@ -507,7 +516,7 @@ private fun LoadingCascade(cardHeight: Dp) {
             Box(
                 Modifier.zIndex(if (i == 0) 100f else i.toFloat()).fillMaxWidth().height(cardHeight)
                     .graphicsLayer { translationY = (if (i == 0) 0.dp else cardHeight + 12.dp + Strip * (i - 1)).toPx(); scaleX = 1f - 0.02f * i; scaleY = scaleX }
-                    .cardSurface(colors.outlineVariant, colors.surfaceContainerLowest, 4.dp)
+                    .cardSurface(colors.outlineVariant, cardColor(colors), 4.dp)
                     .drawBehind {
                         val w = size.width
                         drawRect(Brush.linearGradient(
