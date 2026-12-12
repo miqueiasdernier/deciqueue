@@ -63,6 +63,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -89,6 +91,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
@@ -97,6 +100,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
+import deciqueue.v1.AppConnection
 import deciqueue.v1.Actions
 import deciqueue.v1.ConnectionStatus
 import deciqueue.v1.Kinds
@@ -143,9 +147,23 @@ private fun confirmFeedback() = if (Build.VERSION.SDK_INT >= 30) HapticFeedbackC
 
 @OptIn(ExperimentalMaterial3Api::class, androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
-fun DeskScreen(state: UiState, vm: AppViewModel) {
-    val top = state.desk
-    val cards = remember(state) { top?.let { d -> listOf(d) + state.all.filter { it.key != d.key } }.orEmpty() }
+fun DeskScreen(state: UiState, vm: DeskActions, drafts: MutableMap<String, String> = remember { mutableStateMapOf() }) {
+    // The card on screen holds: a sync, new cards or a new order never swap it or move the
+    // deck while the person reads, types or records. The queue applies when the person acts
+    // on the card (it leaves), closes the opened card, or asks for the news.
+    var heldKey by rememberSaveable { mutableStateOf<String?>(null) }
+    var heldOrder by rememberSaveable { mutableStateOf<List<String>>(emptyList()) }
+    val known = remember(state) { (state.all + state.aside + listOfNotNull(state.desk)).associateBy { it.key } }
+    val live = state.desk
+    val liveOrder = remember(state) { state.all.map { it.key } }
+    val top = state.picked?.let { known[it] } ?: heldKey?.let { known[it] } ?: live
+    val order = if (top != null && top.key == heldKey) heldOrder else liveOrder
+    SideEffect {
+        if (top?.key != heldKey) { heldKey = top?.key; heldOrder = liveOrder }
+    }
+    val release = { heldKey = null }
+    val news = top != null && state.picked == null && (live?.key != top.key || liveOrder != order)
+    val cards = remember(top, order, known) { top?.let { d -> listOf(d) + order.mapNotNull { known[it] }.filter { it.key != d.key } }.orEmpty() }
     val active = state.connections.filter { it.status == ConnectionStatus.ACTIVE }
     val loading = active.isNotEmpty() && active.all { it.queue == null && it.cards.isEmpty() }
     var details by remember { mutableStateOf(false) }
@@ -178,11 +196,12 @@ fun DeskScreen(state: UiState, vm: AppViewModel) {
     }
 
     top?.let { c -> LaunchedEffect(c.key, c.card.version) { vm.presented(c) } }
-    LaunchedEffect(top?.key) { if (top == null) details = false }
+    // Another card on screen (the held one left: answered, gone): the opened card closes rather than show it.
+    LaunchedEffect(top?.key) { details = false }
 
     Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize()) {
-        DeckChips(state, vm, cards.size)
+        DeckChips(state, vm, cards.size, news, onNews = release)
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().padding(top = 4.dp)) {
             val cardHeight = (maxHeight - Strip * STRIPS - 16.dp).coerceIn(190.dp, 300.dp)
             val room = maxHeight
@@ -212,13 +231,13 @@ fun DeskScreen(state: UiState, vm: AppViewModel) {
             transcribe = { c, audio, type, done -> vm.transcribe(c, audio, type, done) },
             backToDesk = if (state.picked != null) ({ vm.pick(null) }) else null,
         )
-        OpenedCard(top, actions, leave, onClose = { details = false })
+        OpenedCard(top, actions, leave, onClose = { details = false; release() }, drafts = drafts)
     }
     }
 }
 
 @Composable
-private fun DeckChips(state: UiState, vm: AppViewModel, count: Int) {
+private fun DeckChips(state: UiState, vm: DeskActions, count: Int, news: Boolean, onNews: () -> Unit) {
     var chosen by rememberSaveable { mutableStateOf("all") }
     val decks = state.connections
         .filter { it.status == ConnectionStatus.ACTIVE && it.supports(Actions.OPEN) }
@@ -226,6 +245,12 @@ private fun DeckChips(state: UiState, vm: AppViewModel, count: Int) {
     Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         Text("$count na fila", Modifier.padding(end = 8.dp).testTag("queue-count"),
             style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+        if (news) {
+            // The queue changed behind the card on screen: only a hint, applied when asked.
+            Text("• novidades", Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick = onNews).padding(horizontal = 6.dp, vertical = 4.dp)
+                .semantics { contentDescription = "Há novidades na fila. Toque para atualizar." }.testTag("queue-news"),
+                style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.tertiary)
+        }
         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             items(decks, key = { (c, d) -> c.id + "/" + d.id }) { (c, d) ->
                 val id = c.id + "/" + d.id
@@ -253,7 +278,7 @@ private fun Modifier.cardSurface(edge: Color, surface: Color, elevation: Dp) = t
 
 @Composable
 private fun CascadeCard(
-    c: DeskCard, index: Int, cardHeight: Dp, shared: Motion?, vm: AppViewModel,
+    c: DeskCard, index: Int, cardHeight: Dp, shared: Motion?, vm: DeskActions,
     onOpen: () -> Unit, onSkip: () -> Unit,
 ) {
     val motion = shared ?: remember { Motion() }
@@ -400,7 +425,7 @@ internal fun CardCover(c: DeskCard) {
 }
 
 @Composable
-private fun ActionBar(c: DeskCard, vm: AppViewModel, leave: (() -> Unit) -> Unit, skip: () -> Unit, onDetails: () -> Unit) {
+private fun ActionBar(c: DeskCard, vm: DeskActions, leave: (() -> Unit) -> Unit, skip: () -> Unit, onDetails: () -> Unit) {
     val conn = c.connection
     var snoozing by remember(c.key) { mutableStateOf(false) }
     // Opaque and in front: the last cards of the cascade slide under it.
@@ -433,6 +458,21 @@ private fun BarButton(icon: ImageVector, label: String, tag: String, tint: Color
 }
 
 /** Everything about the card, in the sheet: context, link, the text answer and the other actions. The options are on the card. */
+/** What the desk asks of the app: the view model in the app, a recorder in the UI tests. */
+interface DeskActions {
+    fun pick(c: DeskCard?)
+    fun openDeck(c: AppConnection, deck: String)
+    fun presented(c: DeskCard)
+    fun answerOption(c: DeskCard, optionId: String)
+    fun answerText(c: DeskCard, text: String, fromAudio: Boolean)
+    fun skip(c: DeskCard)
+    fun snooze(c: DeskCard, minutes: Int)
+    fun mark(c: DeskCard)
+    fun openLink(c: DeskCard)
+    fun requestContext(c: DeskCard, text: String, fromAudio: Boolean)
+    fun transcribe(c: DeskCard, audio: ByteArray, contentType: String, done: (Result<String>) -> Unit)
+}
+
 /** What the opened card can do: the desk passes the view model's actions, the UI tests pass recorders. */
 class DetailsActions(
     val answerOption: (DeskCard, String) -> Unit = { _, _ -> },
@@ -461,7 +501,7 @@ class DetailsActions(
  * button.
  */
 @Composable
-internal fun OpenedCard(c: DeskCard, actions: DetailsActions, leave: (() -> Unit) -> Unit, onClose: () -> Unit) {
+internal fun OpenedCard(c: DeskCard, actions: DetailsActions, leave: (() -> Unit) -> Unit, onClose: () -> Unit, drafts: MutableMap<String, String> = remember { mutableStateMapOf() }) {
     BackHandler(onBack = onClose)
     val colors = MaterialTheme.colorScheme
     Box(
@@ -481,15 +521,18 @@ internal fun OpenedCard(c: DeskCard, actions: DetailsActions, leave: (() -> Unit
                 .testTag("details-card"),
         ) {
             Band(c)
-            CardDetails(c, actions, leave, onClose, Modifier.weight(1f, fill = false))
+            CardDetails(c, actions, leave, onClose, drafts, Modifier.weight(1f, fill = false))
         }
     }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun CardDetails(c: DeskCard, actions: DetailsActions, leave: (() -> Unit) -> Unit, onClose: () -> Unit, modifier: Modifier) {
-    var text by remember(c.key) { mutableStateOf("") }
+private fun CardDetails(c: DeskCard, actions: DetailsActions, leave: (() -> Unit) -> Unit, onClose: () -> Unit, drafts: MutableMap<String, String>, modifier: Modifier) {
+    // Drafts live outside the card: closing it, or the queue moving, never loses what was typed.
+    val answerKey = c.key + "#answer"
+    val contextKey = c.key + "#context"
+    val text = drafts[answerKey].orEmpty()
     var asking by remember(c.key) { mutableStateOf(false) }
     val card = c.card
     val conn = c.connection
@@ -543,10 +586,10 @@ private fun CardDetails(c: DeskCard, actions: DetailsActions, leave: (() -> Unit
         }
         if (card.kind != Kinds.YES_NO) {
             VoiceField("answer", transcribe, onSpoken = { t -> leave { actions.answerText(c, t, true) } }) { m ->
-                OutlinedTextField(text, { text = it }, m.testTag("answer-text"),
+                OutlinedTextField(text, { drafts[answerKey] = it }, m.testTag("answer-text"),
                     label = { Text(if (card.kind == Kinds.OPEN) "Resposta" else "Outra resposta (texto livre)") }, minLines = 2)
             }
-            Button(onClick = { val t = text; leave { actions.answerText(c, t, false) } }, enabled = text.isNotBlank(), modifier = Modifier.testTag("send-text")) { Text("Enviar texto") }
+            Button(onClick = { val t = text; drafts.remove(answerKey); leave { actions.answerText(c, t, false) } }, enabled = text.isNotBlank(), modifier = Modifier.testTag("send-text")) { Text("Enviar texto") }
         }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (conn.supports(Actions.SKIP)) OutlinedButton(onClick = { leave { actions.skip(c) } }, modifier = Modifier.testTag("skip")) { Text("Pular") }
@@ -563,11 +606,10 @@ private fun CardDetails(c: DeskCard, actions: DetailsActions, leave: (() -> Unit
             }
         }
         if (asking) {
-            var question by remember(c.key) { mutableStateOf("") }
             VoiceField("context", transcribe, onSpoken = { q -> leave { actions.requestContext(c, q, true) } }) { m ->
-                OutlinedTextField(question, { question = it }, m.testTag("context-text"), label = { Text("O que falta para decidir?") }, minLines = 2)
+                OutlinedTextField(drafts[contextKey].orEmpty(), { drafts[contextKey] = it }, m.testTag("context-text"), label = { Text("O que falta para decidir?") }, minLines = 2)
             }
-            Button(onClick = { val q = question; leave { actions.requestContext(c, q, false) } }, enabled = question.isNotBlank(), modifier = Modifier.testTag("send-context")) { Text("Pedir") }
+            Button(onClick = { val q = drafts[contextKey].orEmpty(); drafts.remove(contextKey); leave { actions.requestContext(c, q, false) } }, enabled = drafts[contextKey].orEmpty().isNotBlank(), modifier = Modifier.testTag("send-context")) { Text("Pedir") }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             TextButton(onClick = onClose, modifier = Modifier.testTag("close-details")) { Text("Fechar") }

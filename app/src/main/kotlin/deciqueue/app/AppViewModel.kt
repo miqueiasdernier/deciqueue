@@ -66,7 +66,7 @@ data class UiState(
     }
 }
 
-class AppViewModel(app: Application) : AndroidViewModel(app) {
+class AppViewModel(app: Application) : AndroidViewModel(app), DeskActions {
     private val prefs = Prefs(app)
     private val engine = (app as DeciQueueApp).engine
     private val _state = MutableStateFlow(UiState(app = engine.state(), relay = prefs.relay))
@@ -149,24 +149,24 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Shows a card from the list and asks its client to put it on the desk. */
-    fun pick(c: DeskCard?) {
+    override fun pick(c: DeskCard?) {
         _state.update { it.copy(picked = c?.key, message = null) }
         if (c != null && c.connection.supports(Actions.OPEN)) io(null) {
             engine.act(c.connection.id, Action(cardId = c.card.id, action = Actions.OPEN)); null
         }
     }
 
-    fun openDeck(c: AppConnection, deck: String) = io(null) {
+    override fun openDeck(c: AppConnection, deck: String) = io(null) {
         _state.update { it.copy(picked = null) }
         engine.act(c.id, Action(action = Actions.OPEN, deck = deck)); null
     }
 
-    fun presented(c: DeskCard) = io(null) { engine.presented(c.connection.id, c.card); null }
+    override fun presented(c: DeskCard) = io(null) { engine.presented(c.connection.id, c.card); null }
 
-    fun answerOption(c: DeskCard, optionId: String) =
+    override fun answerOption(c: DeskCard, optionId: String) =
         act(c, Action(cardId = c.card.id, action = Actions.ANSWER, optionId = optionId, version = c.card.version, fromAudio = false))
 
-    fun answerText(c: DeskCard, text: String, fromAudio: Boolean = false) {
+    override fun answerText(c: DeskCard, text: String, fromAudio: Boolean) {
         act(c, Action(cardId = c.card.id, action = Actions.ANSWER, text = text.trim(), version = c.card.version, fromAudio = fromAudio))
         if (fromAudio) spoken("Enviado por áudio", c, text)
     }
@@ -179,7 +179,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      * Turns a recording into text through the card's relay and calls [done]
      * on the main thread. The recording is not kept anywhere.
      */
-    fun transcribe(c: DeskCard, audio: ByteArray, contentType: String, done: (Result<String>) -> Unit) {
+    override fun transcribe(c: DeskCard, audio: ByteArray, contentType: String, done: (Result<String>) -> Unit) {
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
                 try {
@@ -203,18 +203,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun skip(c: DeskCard) = act(c, Action(cardId = c.card.id, action = Actions.SKIP, version = c.card.version))
+    override fun skip(c: DeskCard) = act(c, Action(cardId = c.card.id, action = Actions.SKIP, version = c.card.version))
 
-    fun snooze(c: DeskCard, minutes: Int) = act(c, Action(cardId = c.card.id, action = Actions.SNOOZE, minutes = minutes, version = c.card.version))
+    override fun snooze(c: DeskCard, minutes: Int) = act(c, Action(cardId = c.card.id, action = Actions.SNOOZE, minutes = minutes, version = c.card.version))
 
-    fun requestContext(c: DeskCard, text: String, fromAudio: Boolean = false) {
+    override fun requestContext(c: DeskCard, text: String, fromAudio: Boolean) {
         act(c, Action(cardId = c.card.id, action = Actions.REQUEST_CONTEXT, text = text.trim(), version = c.card.version, fromAudio = fromAudio))
         if (fromAudio) spoken("Pedido por áudio", c, text)
     }
 
-    fun mark(c: DeskCard) = act(c, Action(cardId = c.card.id, action = Actions.MARK, important = !c.card.important))
+    override fun mark(c: DeskCard) = act(c, Action(cardId = c.card.id, action = Actions.MARK, important = !c.card.important))
 
-    fun openLink(c: DeskCard) = act(c, Action(cardId = c.card.id, action = Actions.OPEN_LINK))
+    override fun openLink(c: DeskCard) = act(c, Action(cardId = c.card.id, action = Actions.OPEN_LINK))
 
     fun dismiss(opId: String) = io(null) { engine.dismissNotice(opId); null }
 

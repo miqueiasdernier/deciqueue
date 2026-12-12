@@ -120,6 +120,8 @@ private enum class Screen { DESK, LIST, CONNECTIONS }
 fun App(vm: AppViewModel) {
     val state by vm.state.collectAsStateWithLifecycle()
     var screen by remember { mutableStateOf(Screen.DESK) }
+    // Text typed into a card, by card: kept across screens and while the queue moves.
+    val drafts = remember { androidx.compose.runtime.mutableStateMapOf<String, String>() }
     val context = LocalContext.current
 
     // A one-time URL from open_link opens in the browser at once; errors wait for an OK.
@@ -174,7 +176,7 @@ fun App(vm: AppViewModel) {
             showing != null -> LinkScreen(showing, vm)
             state.connections.isEmpty() || screen == Screen.CONNECTIONS -> ConnectionsScreen(state, vm)
             screen == Screen.LIST -> ListScreen(state, vm) { screen = Screen.DESK }
-            else -> DeskScreen(state, vm)
+            else -> DeskScreen(state, vm, drafts)
         }
     }
 }
