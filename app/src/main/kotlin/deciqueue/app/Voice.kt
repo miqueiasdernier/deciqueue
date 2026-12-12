@@ -156,6 +156,9 @@ private val MicIcon: ImageVector by lazy {
     }.build()
 }
 
+/** Below this loudness (0..1, about -34 dBFS) the whole recording counts as silence. */
+private const val SILENCE = 0.02f
+
 private enum class VoiceState { IDLE, HOLDING, LOCKED, TRANSCRIBING }
 
 /**
@@ -188,6 +191,8 @@ fun VoiceField(
     var cancelProgress by remember { mutableStateOf(0f) }
     var hint by remember { mutableStateOf<String?>(null) }
     val levels = remember { mutableStateListOf<Float>() }
+    // The loudest moment of the recording: silence is not sent (transcription services invent words for it).
+    var peak by remember { mutableStateOf(0f) }
     var recorder by remember { mutableStateOf<Recorder?>(null) }
     // After a refusal the mic hides; it is offered again the next time the app opens.
     var refused by rememberSaveable { mutableStateOf(false) }
@@ -207,7 +212,13 @@ fun VoiceField(
             is VoiceGesture.Outcome.Cancelled -> { r?.cancel(); state = VoiceState.IDLE; hint = "Gravação descartada." }
             is VoiceGesture.Outcome.TooShort -> { r?.cancel(); state = VoiceState.IDLE; hint = "Segure o microfone enquanto fala." }
             is VoiceGesture.Outcome.Send -> {
+                // The microphone's level is the loudest moment since the last reading: read it once more.
+                r?.let { peak = maxOf(peak, it.level()) }
                 val audio = r?.stop()
+                if (audio != null && peak < SILENCE) {
+                    state = VoiceState.IDLE; hint = "Não ouvi sua voz. Fale mais perto do microfone ou escreva."
+                    return
+                }
                 if (audio == null || transcribe == null) {
                     state = VoiceState.IDLE; hint = "Não deu para gravar. Tente de novo ou escreva."
                     return
@@ -232,7 +243,9 @@ fun VoiceField(
         while (true) {
             val now = clock()
             elapsed = gesture.elapsed(now)
-            levels.add(recorder?.level() ?: 0f)
+            val level = recorder?.level() ?: 0f
+            peak = maxOf(peak, level)
+            levels.add(level)
             if (levels.size > 48) levels.removeAt(0)
             outcome(gesture.tick(now))
             delay(90)
@@ -307,6 +320,7 @@ fun VoiceField(
                                         }
                                         recorder = r
                                         levels.clear()
+                                        peak = 0f
                                         hint = null
                                         gesture.press(clock())
                                         state = VoiceState.HOLDING

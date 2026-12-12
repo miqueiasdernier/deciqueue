@@ -39,18 +39,25 @@ import org.junit.runner.RunWith
  */
 @RunWith(AndroidJUnit4::class)
 class VoiceFieldTest {
+    init {
+        // A busy test machine can keep Compose from settling within the default wait; waiting
+        // longer changes nothing that is checked.
+        androidx.test.espresso.IdlingPolicies.setIdlingResourceTimeout(60, java.util.concurrent.TimeUnit.SECONDS)
+        androidx.test.espresso.IdlingPolicies.setMasterPolicyTimeout(120, java.util.concurrent.TimeUnit.SECONDS)
+    }
+
     @get:Rule val rule = createAndroidComposeRule<ComponentActivity>()
 
     private var now = 10_000L
-    private val recorder = FakeRecorder()
+    private var recorder = FakeRecorder()
     private val sent = mutableListOf<Triple<String, String, Boolean>>()
     private val heard = mutableListOf<Int>()
     private var reply: Result<String> = Result.success("pode seguir com a opção dois")
 
-    class FakeRecorder : Recorder {
+    class FakeRecorder(private val loudness: Float = 0.6f) : Recorder {
         var started = 0; var cancelled = 0; var stopped = 0
         override fun start(): Boolean { started++; return true }
-        override fun level() = 0.6f
+        override fun level() = loudness
         override fun stop(): ByteArray { stopped++; return ByteArray(4096) { 7 } }
         override fun cancel() { cancelled++ }
     }
@@ -152,6 +159,17 @@ class VoiceFieldTest {
         rule.waitForIdle()
         assertTrue(sent.isEmpty())
         rule.onNodeWithTag("voice-hint", useUnmergedTree = true).assertTextEquals("Sem conexão com o relé. Tente de novo ou escreva.")
+    }
+
+    @Test fun silenceIsNotSent() {
+        recorder = FakeRecorder(loudness = 0.005f)
+        mic().performTouchInput { down(center) }
+        now += 3_000
+        rule.mainClock.advanceTimeBy(500)
+        rule.onNodeWithTag("mic-answer").performTouchInput { up() }
+        rule.waitForIdle()
+        assertTrue(sent.isEmpty() && heard.isEmpty())
+        rule.onNodeWithTag("voice-hint", useUnmergedTree = true).assertTextEquals("Não ouvi sua voz. Fale mais perto do microfone ou escreva.")
     }
 
     @Test fun theContextRequestHasItsOwnMic() {
