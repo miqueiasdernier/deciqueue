@@ -94,7 +94,7 @@ class CardLayoutTest {
             id = "k1", ref = "T-1", front = "Frente de teste", question = "Qual caminho seguimos para a entrega de amanhã, considerando tudo o que está no contexto?",
             context = longText, kind = kind, options = options, urgency = "today", status = States.ON_DESK, version = 1,
             blocks = "A publicação da próxima versão", authorizes = "Só o caminho escolhido",
-            link = CardLink(url = "https://example.com/plano", label = "O plano", readMinutes = 5),
+            link = CardLink(url = "https://example.com/plano", label = "O plano", readMinutes = 5, protected = true),
         ),
     )
 
@@ -103,7 +103,7 @@ class CardLayoutTest {
     })
     private val yesNo = card(Kinds.YES_NO, listOf(CardOption(id = "yes", label = "Sim"), CardOption(id = "no", label = "Não")))
 
-    private val detailButtons = listOf("open-link", "answer-text", "mic-answer", "send-text", "skip", "snooze-1h", "snooze", "snooze-1d", "mark", "ask-context", "close-details", "back-to-desk")
+    private val detailButtons = listOf("open-link", "open-link-once", "answer-text", "mic-answer", "send-text", "skip", "snooze-1h", "snooze", "snooze-1d", "mark", "ask-context", "close-details", "back-to-desk")
 
     /**
      * The test activity as the app runs on Android 15: drawn edge to edge

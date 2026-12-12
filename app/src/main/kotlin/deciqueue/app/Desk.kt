@@ -478,7 +478,10 @@ class DetailsActions(
     val answerOption: (DeskCard, String) -> Unit = { _, _ -> },
     /** Text typed, or spoken (then [fromAudio] is true). */
     val answerText: (DeskCard, String, Boolean) -> Unit = { _, _, _ -> },
+    /** Asks the client for a one-time, read-only URL of a protected link (open_link). */
     val openLink: (DeskCard) -> Unit = {},
+    /** Opens a URL in the browser; the UI tests record it. Null: the system browser. */
+    val openUrl: ((String) -> Unit)? = null,
     val skip: (DeskCard) -> Unit = {},
     val snooze: (DeskCard, Int) -> Unit = { _, _ -> },
     val mark: (DeskCard) -> Unit = {},
@@ -553,11 +556,17 @@ private fun CardDetails(c: DeskCard, actions: DetailsActions, leave: (() -> Unit
             r.reply?.let { Text("Resposta: $it", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.testTag("context-reply")) }
         }
         card.link?.let { l ->
-            OutlinedButton(onClick = {
-                if (l.protected && conn.supports(Actions.OPEN_LINK)) actions.openLink(c)
-                else runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(l.url))) }
-            }, modifier = Modifier.fillMaxWidth().testTag("open-link")) {
+            // The link itself opens in the browser: for an OpenPoet artifact that is the full page,
+            // with its frame, its questions and comments, in the browser's own session. A protected
+            // link can also be read without signing in, through a one-time read-only URL.
+            val open = actions.openUrl ?: { url: String -> runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }; Unit }
+            OutlinedButton(onClick = { open(l.url) }, modifier = Modifier.fillMaxWidth().testTag("open-link")) {
                 Text("Abrir: ${l.label ?: "documento"}" + (l.readMinutes?.let { " (~$it min)" } ?: ""))
+            }
+            if (l.protected && conn.supports(Actions.OPEN_LINK)) {
+                TextButton(onClick = { actions.openLink(c) }, modifier = Modifier.testTag("open-link-once")) {
+                    Text("Ler sem login (só leitura, uma vez)", style = MaterialTheme.typography.bodySmall)
+                }
             }
         }
         // The answers: every option is a button here (yes and no included); a card that takes text has the field.

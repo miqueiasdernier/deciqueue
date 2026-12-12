@@ -103,8 +103,11 @@ A card, new or changed, always complete. The app keeps the highest
 - Limits the client keeps: `question` ≤ 200 characters, `context` ≤ 700,
   option `label` ≤ 120, `consequence` ≤ 300, answer text ≤ 4000,
   context `reply` ≤ 700.
-- `link.protected`: the URL needs the person signed in to the client; the
-  app asks for a one-time URL with `open_link` (§5) instead of opening it.
+- `link.protected`: the URL needs the person signed in to the client. The
+  app opens it in the browser, where the person's session with the client
+  applies (the full page: an OpenPoet artifact with its frame, questions and
+  comments). It may also offer a read-only copy without signing in, through a
+  one-time URL asked for with `open_link` (§5).
 - `complement_until`: until when `complement` is accepted (absent: never).
 
 ### 4.3 `card_gone`
@@ -175,7 +178,7 @@ The client disconnected. The app removes its cards and the connection.
 | `skip` | `deck` (optional) | To the back of the deck. The client sends the new `queue`. |
 | `mark` | `important` | The person's star. |
 | `open` | `card_id` (optional), `deck` (optional) | Put a card on the desk: the given one, or the next of the deck. |
-| `open_link` | — | A one-time URL for a `protected` link, in `result.url`. |
+| `open_link` | — | A one-time, read-only URL for a `protected` link, in `result.url`, for reading it without signing in. |
 | `presented` | — | The card was shown to the person. |
 
 Every action is answered by a `result`.
