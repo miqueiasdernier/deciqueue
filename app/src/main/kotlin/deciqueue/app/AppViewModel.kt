@@ -166,15 +166,51 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun answerOption(c: DeskCard, optionId: String) =
         act(c, Action(cardId = c.card.id, action = Actions.ANSWER, optionId = optionId, version = c.card.version, fromAudio = false))
 
-    fun answerText(c: DeskCard, text: String) =
-        act(c, Action(cardId = c.card.id, action = Actions.ANSWER, text = text.trim(), version = c.card.version, fromAudio = false))
+    fun answerText(c: DeskCard, text: String, fromAudio: Boolean = false) {
+        act(c, Action(cardId = c.card.id, action = Actions.ANSWER, text = text.trim(), version = c.card.version, fromAudio = fromAudio))
+        if (fromAudio) spoken("Enviado por áudio", c, text)
+    }
+
+    /** Shows what was understood and sent, so the person can check it afterwards. */
+    private fun spoken(what: String, c: DeskCard, text: String) =
+        _state.update { it.copy(message = "$what (${c.card.ref}): «${text.trim()}»") }
+
+    /**
+     * Turns a recording into text through the card's relay and calls [done]
+     * on the main thread. The recording is not kept anywhere.
+     */
+    fun transcribe(c: DeskCard, audio: ByteArray, contentType: String, done: (Result<String>) -> Unit) {
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                try {
+                    Result.success(engine.transcribe(c.connection.id, audio, contentType))
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: RelayException) {
+                    Result.failure(IOException(when (e.code) {
+                        "transcription_unavailable" -> "O relé não tem transcrição de áudio ligada. Escreva a resposta."
+                        "too_many_transcriptions" -> "Muitos áudios nesta hora. Escreva a resposta ou tente mais tarde."
+                        "too_large" -> "O áudio ficou longo demais. Grave uma resposta mais curta."
+                        else -> "Não deu para transcrever (${e.code}). Tente de novo ou escreva."
+                    }))
+                } catch (e: IOException) {
+                    Result.failure(IOException("Sem conexão com o relé. Tente de novo ou escreva."))
+                } catch (e: Exception) {
+                    Result.failure(IOException("Não deu para transcrever. Tente de novo ou escreva."))
+                }
+            }
+            done(result)
+        }
+    }
 
     fun skip(c: DeskCard) = act(c, Action(cardId = c.card.id, action = Actions.SKIP, version = c.card.version))
 
     fun snooze(c: DeskCard, minutes: Int) = act(c, Action(cardId = c.card.id, action = Actions.SNOOZE, minutes = minutes, version = c.card.version))
 
-    fun requestContext(c: DeskCard, text: String) =
-        act(c, Action(cardId = c.card.id, action = Actions.REQUEST_CONTEXT, text = text.trim(), version = c.card.version, fromAudio = false))
+    fun requestContext(c: DeskCard, text: String, fromAudio: Boolean = false) {
+        act(c, Action(cardId = c.card.id, action = Actions.REQUEST_CONTEXT, text = text.trim(), version = c.card.version, fromAudio = fromAudio))
+        if (fromAudio) spoken("Pedido por áudio", c, text)
+    }
 
     fun mark(c: DeskCard) = act(c, Action(cardId = c.card.id, action = Actions.MARK, important = !c.card.important))
 

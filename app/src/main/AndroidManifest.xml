@@ -3,6 +3,8 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Answers by voice: asked the first time the microphone is held. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <!-- The notification checklist asks to be left out of battery optimisation (NotifyHealth). -->
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
