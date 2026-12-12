@@ -70,4 +70,13 @@ dependencies {
     // with Kotlin 2.0, like this project.
     implementation("org.unifiedpush.android:connector:3.0.10")
     debugImplementation("androidx.compose.ui:ui-tooling")
+
+    // UI tests on a device (scripts/ui-matrix.sh runs them across screen sizes,
+    // navigation modes and font scales). All Apache-2.0.
+    androidTestImplementation(platform("androidx.compose:compose-bom:2024.10.01"))
+    androidTestImplementation("androidx.compose.ui:ui-test-junit4")
+    debugImplementation("androidx.compose.ui:ui-test-manifest")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.test.uiautomator:uiautomator:2.3.0")
 }

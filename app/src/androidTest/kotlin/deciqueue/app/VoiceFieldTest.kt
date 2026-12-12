@@ -1,0 +1,165 @@
+package deciqueue.app
+
+import android.Manifest
+import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTouchInput
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import deciqueue.v1.Actions
+import deciqueue.v1.AppConnection
+import deciqueue.v1.Card
+import deciqueue.v1.ConnectionStatus
+import deciqueue.v1.Kinds
+import deciqueue.v1.States
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/**
+ * The microphone of the free-text fields, with a fake recorder and a clock
+ * moved by hand: hold and release sends, sliding up locks (then Enviar or
+ * Descartar), sliding aside cancels, a tap is too short, and a failed
+ * transcription sends nothing.
+ */
+@RunWith(AndroidJUnit4::class)
+class VoiceFieldTest {
+    @get:Rule val rule = createAndroidComposeRule<ComponentActivity>()
+
+    private var now = 10_000L
+    private val recorder = FakeRecorder()
+    private val sent = mutableListOf<Triple<String, String, Boolean>>()
+    private val heard = mutableListOf<Int>()
+    private var reply: Result<String> = Result.success("pode seguir com a opção dois")
+
+    class FakeRecorder : Recorder {
+        var started = 0; var cancelled = 0; var stopped = 0
+        override fun start(): Boolean { started++; return true }
+        override fun level() = 0.6f
+        override fun stop(): ByteArray { stopped++; return ByteArray(4096) { 7 } }
+        override fun cancel() { cancelled++ }
+    }
+
+    private val connection = AppConnection(
+        id = "c1", relay = "https://relay.example.com", mailbox = "m1", key = "", appToken = "t",
+        status = ConnectionStatus.ACTIVE, clientName = "Cliente de teste",
+        actions = listOf(Actions.SKIP, Actions.REQUEST_CONTEXT),
+    )
+    private val card = DeskCard(connection, Card(id = "k1", ref = "T-1", question = "O que fazemos?", kind = Kinds.OPEN, status = States.ON_DESK, version = 1))
+
+    @Before fun setUp() {
+        val i = InstrumentationRegistry.getInstrumentation()
+        i.uiAutomation.grantRuntimePermission(i.targetContext.packageName, Manifest.permission.RECORD_AUDIO)
+        rule.setContent {
+            CompositionLocalProvider(LocalRecorder provides { recorder }, LocalVoiceClock provides { now }) {
+                MaterialTheme {
+                    Surface(Modifier.fillMaxSize()) {
+                        OpenedCard(card, DetailsActions(
+                            answerText = { _, t, audio -> sent += Triple("answer", t, audio) },
+                            requestContext = { _, t, audio -> sent += Triple("context", t, audio) },
+                            transcribe = { _, audio, _, done -> heard += audio.size; done(reply) },
+                        ), leave = { it() }, onClose = {})
+                    }
+                }
+            }
+        }
+    }
+
+    private fun mic() = rule.onNodeWithTag("mic-answer").performScrollTo()
+
+    @Test fun holdingRecordsWithClockAndWaveAndReleasingSends() {
+        mic().performTouchInput { down(center) }
+        now += 3_200
+        rule.mainClock.advanceTimeBy(300)
+        rule.onNodeWithTag("voice-answer", useUnmergedTree = true).assertIsDisplayed()
+        rule.onNodeWithTag("voice-clock", useUnmergedTree = true).assertTextEquals("0:03")
+        rule.onNodeWithTag("voice-wave", useUnmergedTree = true).assertIsDisplayed()
+        rule.onNodeWithTag("voice-lock-hint", useUnmergedTree = true).assertIsDisplayed()
+        rule.onNodeWithTag("mic-answer").performTouchInput { up() }
+        rule.waitForIdle()
+        assertEquals(listOf(4096), heard)
+        assertEquals(listOf(Triple("answer", "pode seguir com a opção dois", true)), sent)
+        assertEquals(1, recorder.stopped)
+    }
+
+    @Test fun slidingUpLocksAndEnviarSends() {
+        mic().performTouchInput { down(center); moveBy(Offset(0f, -300f)) }
+        rule.waitForIdle()
+        // The mic gives way to Enviar and Descartar: the finger lifts anywhere.
+        rule.onRoot().performTouchInput { up() }
+        rule.waitForIdle()
+        // Locked: the finger is off and it keeps recording.
+        assertTrue(sent.isEmpty())
+        rule.onNodeWithTag("voice-discard", useUnmergedTree = true).assertIsDisplayed()
+        now += 5_000
+        rule.onNodeWithTag("voice-send", useUnmergedTree = true).performClick()
+        rule.waitForIdle()
+        assertEquals(listOf(Triple("answer", "pode seguir com a opção dois", true)), sent)
+    }
+
+    @Test fun lockedDescartarDropsIt() {
+        mic().performTouchInput { down(center); moveBy(Offset(0f, -300f)) }
+        rule.waitForIdle()
+        rule.onRoot().performTouchInput { up() }
+        rule.waitForIdle()
+        now += 5_000
+        rule.onNodeWithTag("voice-discard", useUnmergedTree = true).performClick()
+        rule.waitForIdle()
+        assertTrue(sent.isEmpty() && heard.isEmpty())
+        assertEquals(1, recorder.cancelled)
+        rule.onNodeWithTag("answer-text", useUnmergedTree = true).assertIsDisplayed()
+    }
+
+    @Test fun slidingAsideCancels() {
+        mic().performTouchInput { down(center) }
+        now += 2_000
+        rule.onNodeWithTag("mic-answer").performTouchInput { moveBy(Offset(-400f, 0f)) }
+        rule.waitForIdle()
+        rule.onNodeWithTag("mic-answer").performTouchInput { up() }
+        rule.waitForIdle()
+        assertTrue(sent.isEmpty() && heard.isEmpty())
+        assertEquals(1, recorder.cancelled)
+        rule.onNodeWithTag("voice-hint", useUnmergedTree = true).assertTextEquals("Gravação descartada.")
+    }
+
+    @Test fun aTapIsTooShort() {
+        mic().performTouchInput { down(center); up() }
+        rule.waitForIdle()
+        assertTrue(sent.isEmpty() && heard.isEmpty())
+        rule.onNodeWithTag("voice-hint", useUnmergedTree = true).assertTextEquals("Segure o microfone enquanto fala.")
+    }
+
+    @Test fun aFailedTranscriptionSendsNothingAndSaysWhy() {
+        reply = Result.failure(java.io.IOException("Sem conexão com o relé. Tente de novo ou escreva."))
+        mic().performTouchInput { down(center) }
+        now += 2_000
+        rule.onNodeWithTag("mic-answer").performTouchInput { up() }
+        rule.waitForIdle()
+        assertTrue(sent.isEmpty())
+        rule.onNodeWithTag("voice-hint", useUnmergedTree = true).assertTextEquals("Sem conexão com o relé. Tente de novo ou escreva.")
+    }
+
+    @Test fun theContextRequestHasItsOwnMic() {
+        rule.onNodeWithTag("ask-context").performScrollTo().performClick()
+        rule.onNodeWithTag("mic-context").performScrollTo().performTouchInput { down(center) }
+        now += 2_000
+        rule.onNodeWithTag("mic-context").performTouchInput { up() }
+        rule.waitForIdle()
+        assertEquals(listOf(Triple("context", "pode seguir com a opção dois", true)), sent)
+    }
+}
