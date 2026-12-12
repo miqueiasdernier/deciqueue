@@ -290,6 +290,7 @@ class RelayServer(
     private fun push(ex: HttpExchange, id: String) {
         val endpoint = body(ex)["endpoint"]?.jsonPrimitive?.content ?: throw Fail(400, "invalid_request", "endpoint is required")
         if (endpoint.length > 2048 || !pushAllowed(endpoint)) {
+            log("push endpoint refused for mailbox ${id.take(6)}: ${hostOf(endpoint)}")
             throw Fail(422, "invalid_value", "endpoint must be https on a public address")
         }
         synchronized(lock) {
@@ -297,6 +298,7 @@ class RelayServer(
             authorize(ex, box, TO_APP, writing = false)
             exec("UPDATE mailboxes SET push_endpoint = ? WHERE id = ?", endpoint, id)
         }
+        log("push endpoint set for mailbox ${id.take(6)}: ${hostOf(endpoint)}")
         ex.sendResponseHeaders(204, -1)
     }
 
@@ -339,17 +341,31 @@ class RelayServer(
 
     private fun wakeUp(endpoint: String) {
         synchronized(pushes) { pushes += endpoint }
-        if (!pushAllowed(endpoint)) return
+        if (!pushAllowed(endpoint)) {
+            log("wake-up skipped, ${hostOf(endpoint)} is no longer public")
+            return
+        }
         runCatching {
             val c = URI(endpoint).toURL().openConnection() as HttpURLConnection
             c.instanceFollowRedirects = false
             c.requestMethod = "POST"; c.doOutput = true; c.connectTimeout = 5000; c.readTimeout = 5000
             c.setRequestProperty("TTL", "86400")
             c.outputStream.use { }
-            c.responseCode
+            val code = c.responseCode
             c.disconnect()
-        }
+            code
+        }.onSuccess { log("wake-up to ${hostOf(endpoint)}: HTTP $it") }
+            .onFailure { log("wake-up to ${hostOf(endpoint)} failed: ${it.javaClass.simpleName}") }
     }
+
+    /**
+     * One line per push event, for diagnosing a notification that did not
+     * come: the mailbox id's first characters and the push host only, never
+     * the endpoint path (it is the distributor's secret) nor any content.
+     */
+    private fun log(line: String) = System.err.println(line)
+
+    private fun hostOf(endpoint: String) = runCatching { URI(endpoint).host }.getOrNull() ?: "?"
 
     /** Drops unclaimed mailboxes a day after their pairing expired, and messages kept too long. */
     private fun prune() {
