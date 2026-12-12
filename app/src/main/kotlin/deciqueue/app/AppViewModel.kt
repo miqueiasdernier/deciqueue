@@ -66,7 +66,7 @@ data class UiState(
     }
 }
 
-class AppViewModel(app: Application) : AndroidViewModel(app), DeskActions {
+class AppViewModel(app: Application) : AndroidViewModel(app), AppActions {
     private val prefs = Prefs(app)
     private val engine = (app as DeciQueueApp).engine
     private val _state = MutableStateFlow(UiState(app = engine.state(), relay = prefs.relay))
@@ -122,7 +122,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app), DeskActions {
         }
     }
 
-    fun newConnection(relay: String) = io("Criando o link…") {
+    override fun newConnection(relay: String) = io("Criando o link…") {
         prefs.relay = relay.trim()
         _state.update { it.copy(relay = relay.trim()) }
         val c = engine.newConnection(relay)
@@ -130,19 +130,19 @@ class AppViewModel(app: Application) : AndroidViewModel(app), DeskActions {
         null
     }
 
-    fun showLink(id: String) = _state.update { it.copy(showing = id) }
+    override fun showLink(id: String) = _state.update { it.copy(showing = id) }
 
     /** What has to hold for a card to notify while the app is closed (Connections screen). */
     fun notifyHealth(): List<NotifyHealth.Check> = NotifyHealth.checks(getApplication(), engine)
 
     /** Tells the relays the push endpoint again (after a refusal or a relay that was down). */
-    fun retryPush() = io(null) { engine.registerPush(); null }
+    override fun retryPush() = io(null) { engine.registerPush(); null }
 
-    fun closeLink() = _state.update { it.copy(showing = null) }
+    override fun closeLink() = _state.update { it.copy(showing = null) }
 
-    fun accept(id: String) = io(null) { engine.accept(id); engine.flush(id); null }
+    override fun accept(id: String) = io(null) { engine.accept(id); engine.flush(id); null }
 
-    fun remove(id: String, done: String) = io("…") {
+    override fun remove(id: String, done: String) = io("…") {
         engine.remove(id)
         _state.update { it.copy(showing = if (it.showing == id) null else it.showing) }
         done
@@ -216,7 +216,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app), DeskActions {
 
     override fun openLink(c: DeskCard) = act(c, Action(cardId = c.card.id, action = Actions.OPEN_LINK))
 
-    fun dismiss(opId: String) = io(null) { engine.dismissNotice(opId); null }
+    override fun dismiss(opId: String) = io(null) { engine.dismissNotice(opId); null }
 
     private fun act(c: DeskCard, action: Action) {
         if (action.action in AppEngine.LEAVES_DESK) _state.update { it.copy(picked = null) }

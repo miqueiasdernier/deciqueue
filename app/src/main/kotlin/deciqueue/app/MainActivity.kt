@@ -30,6 +30,13 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.HorizontalDivider
@@ -114,16 +121,24 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private enum class Screen { DESK, LIST, CONNECTIONS }
+internal enum class Screen { DESK, LIST, SETTINGS }
+
+/** What the screens outside the desk ask of the app: the view model in the app, a recorder in the UI tests. */
+interface AppActions : DeskActions {
+    fun dismiss(opId: String)
+    fun accept(id: String)
+    fun remove(id: String, done: String)
+    fun showLink(id: String)
+    fun closeLink()
+    fun newConnection(relay: String)
+    fun retryPush()
+}
 
 @Composable
 fun App(vm: AppViewModel) {
     val state by vm.state.collectAsStateWithLifecycle()
-    var screen by remember { mutableStateOf(Screen.DESK) }
-    // Text typed into a card, by card: kept across screens and while the queue moves.
-    val drafts = remember { androidx.compose.runtime.mutableStateMapOf<String, String>() }
     val context = LocalContext.current
-
+    val activity = context as? android.app.Activity
     // A one-time URL from open_link opens in the browser at once; errors wait for an OK.
     LaunchedEffect(state.app.notices) {
         state.app.notices.filter { it.ok && it.url != null }.forEach { n ->
@@ -131,23 +146,37 @@ fun App(vm: AppViewModel) {
             vm.dismiss(n.opId)
         }
     }
+    val health = rememberNotifyHealth(state, vm)
+    AppScreen(state, vm, health, onFix = { fix -> if (activity != null) NotifyHealth.fix(activity, fix) { vm.retryPush() } })
+}
+
+/**
+ * The whole app below the theme: the top bar (title, Lista or Mesa, the gear of
+ * Configurações), the status line, and the screen in use. Settings hold what is
+ * configuration (connections, the relay, notifications, the microphone); the desk
+ * shows cards only, with at most a dot on the gear while a notification check fails.
+ */
+@Composable
+fun AppScreen(
+    state: UiState,
+    actions: AppActions,
+    health: List<NotifyHealth.Check>,
+    onFix: (NotifyHealth.Fix) -> Unit,
+    drafts: MutableMap<String, String> = remember { androidx.compose.runtime.mutableStateMapOf() },
+) {
+    var screen by rememberSaveable { mutableStateOf(Screen.DESK) }
+    // Notifications that may not arrive: a dot on the gear, the details in Settings.
+    val pending = state.connections.any { it.status == ConnectionStatus.ACTIVE } && health.any { it.ok == false && it.id != "background" }
+    val noConnections = state.connections.isEmpty()
+    val shown = if (noConnections && screen != Screen.LIST) Screen.SETTINGS else screen
 
     Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding().padding(16.dp)) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text("DeciQueue", style = MaterialTheme.typography.headlineSmall)
-            Row {
-                TextButton(onClick = { screen = if (screen == Screen.LIST) Screen.DESK else Screen.LIST }, modifier = Modifier.testTag("list")) {
-                    Text(if (screen == Screen.LIST) "Mesa" else "Lista")
-                }
-                TextButton(onClick = { screen = if (screen == Screen.CONNECTIONS) Screen.DESK else Screen.CONNECTIONS }, modifier = Modifier.testTag("connections")) {
-                    Text(if (screen == Screen.CONNECTIONS) "Mesa" else "Conexões")
-                }
-            }
-        }
-        val pending = state.app.outbox.size
+        TopBar(shown, pending, onList = { screen = if (shown == Screen.DESK) Screen.LIST else Screen.DESK },
+            onSettings = { screen = if (shown == Screen.SETTINGS) Screen.DESK else Screen.SETTINGS }, canLeaveSettings = !noConnections)
+        val outbox = state.app.outbox.size
         val status = listOfNotNull(
             if (state.busy) "…" else null,
-            if (pending > 0) "$pending na fila de envio" else null,
+            if (outbox > 0) "$outbox na fila de envio" else null,
             state.message,
         ).joinToString(" · ")
         if (status.isNotEmpty()) Text(status, Modifier.testTag("status"), style = MaterialTheme.typography.bodySmall)
@@ -155,28 +184,48 @@ fun App(vm: AppViewModel) {
             Card(Modifier.fillMaxWidth().padding(vertical = 4.dp).testTag("notice")) {
                 Row(Modifier.padding(12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
                     Text(noticeText(n.code, n.message), Modifier.weight(1f))
-                    TextButton(onClick = { vm.dismiss(n.opId) }, modifier = Modifier.testTag("notice-ok")) { Text("OK") }
+                    TextButton(onClick = { actions.dismiss(n.opId) }, modifier = Modifier.testTag("notice-ok")) { Text("OK") }
                 }
-            }
-        }
-        // A notification that never comes is invisible: say so on every screen but the one that fixes it.
-        val health = rememberNotifyHealth(state, vm)
-        if (screen != Screen.CONNECTIONS && state.connections.any { it.status == ConnectionStatus.ACTIVE } &&
-            health.any { it.ok == false && it.id != "background" }) {
-            Card(Modifier.fillMaxWidth().padding(vertical = 4.dp).clickable { screen = Screen.CONNECTIONS }.testTag("notify-warning")) {
-                Text("Os avisos com o app fechado podem não chegar. Toque para ver o que falta.", Modifier.padding(12.dp),
-                    style = MaterialTheme.typography.bodyMedium)
             }
         }
         Spacer(Modifier.height(8.dp))
 
-        state.asking?.let { AcceptDialog(it, vm) }
+        state.asking?.let { AcceptDialog(it, actions) }
         val showing = state.showing?.let { id -> state.connections.firstOrNull { it.id == id } }
         when {
-            showing != null -> LinkScreen(showing, vm)
-            state.connections.isEmpty() || screen == Screen.CONNECTIONS -> ConnectionsScreen(state, vm)
-            screen == Screen.LIST -> ListScreen(state, vm) { screen = Screen.DESK }
-            else -> DeskScreen(state, vm, drafts)
+            showing != null -> LinkScreen(showing, actions)
+            shown == Screen.SETTINGS -> {
+                if (!noConnections) BackHandler { screen = Screen.DESK }
+                SettingsScreen(state, actions, health, onFix)
+            }
+            shown == Screen.LIST -> {
+                BackHandler { screen = Screen.DESK }
+                ListScreen(state, actions) { screen = Screen.DESK }
+            }
+            else -> DeskScreen(state, actions, drafts)
+        }
+    }
+}
+
+/**
+ * Title on the left, then Lista (Mesa when away from the desk) and the gear. The title
+ * keeps its size and the actions keep theirs: on a narrow screen with a large font the
+ * row still fits (checked by SettingsTest at 360 dp and font 1.3).
+ */
+@Composable
+private fun TopBar(shown: Screen, pending: Boolean, onList: () -> Unit, onSettings: () -> Unit, canLeaveSettings: Boolean) {
+    Row(Modifier.fillMaxWidth().testTag("top-bar"), verticalAlignment = Alignment.CenterVertically) {
+        Text("DeciQueue", Modifier.weight(1f).testTag("app-title"), style = MaterialTheme.typography.headlineSmall, maxLines = 1)
+        if (shown != Screen.SETTINGS || canLeaveSettings) {
+            TextButton(onClick = onList, modifier = Modifier.testTag("list")) {
+                Text(if (shown == Screen.DESK) "Lista" else "Mesa", maxLines = 1)
+            }
+        }
+        IconButton(onClick = onSettings, modifier = Modifier.testTag("settings")) {
+            BadgedBox(badge = { if (pending) Badge(Modifier.testTag("settings-dot")) }) {
+                Icon(Icons.Default.Settings, contentDescription = if (pending) "Configurações (há avisos que podem não chegar)" else "Configurações",
+                    tint = if (shown == Screen.SETTINGS) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+            }
         }
     }
 }
@@ -192,7 +241,7 @@ private fun noticeText(code: String?, message: String?): String = when (code) {
 }
 
 @Composable
-fun AcceptDialog(c: AppConnection, vm: AppViewModel) {
+fun AcceptDialog(c: AppConnection, vm: AppActions) {
     AlertDialog(
         onDismissRequest = {},
         title = { Text("Aceitar conexão?") },
@@ -203,7 +252,7 @@ fun AcceptDialog(c: AppConnection, vm: AppViewModel) {
 }
 
 @Composable
-fun LinkScreen(c: AppConnection, vm: AppViewModel) {
+fun LinkScreen(c: AppConnection, vm: AppActions) {
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
     val link = c.link?.toString()
@@ -235,58 +284,9 @@ fun LinkScreen(c: AppConnection, vm: AppViewModel) {
     }
 }
 
-@Composable
-fun ConnectionsScreen(state: UiState, vm: AppViewModel) {
-    var relay by remember(state.relay) { mutableStateOf(state.relay) }
-    var confirm by remember { mutableStateOf<AppConnection?>(null) }
-    Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("Conexões", style = MaterialTheme.typography.titleMedium)
-        if (state.connections.isEmpty()) Text("Nenhuma ainda. Crie um link e cole no sistema que vai mandar cards para você.")
-        state.connections.forEach { c ->
-            Row(Modifier.fillMaxWidth().padding(vertical = 4.dp).testTag("connection-${c.id}"), horizontalArrangement = Arrangement.SpaceBetween) {
-                Column(Modifier.weight(1f)) {
-                    Text(c.clientName ?: "Link ainda não usado")
-                    val what = when (c.status) {
-                        ConnectionStatus.WAITING -> "esperando o link ser usado"
-                        ConnectionStatus.ASKING -> "esperando você aceitar"
-                        ConnectionStatus.ACTIVE -> "${c.ordered.size} cards na fila"
-                        else -> "desconectada" + (c.lastError?.let { ": $it" } ?: "")
-                    }
-                    Text("$what · ${c.relay.substringAfter("://")}", style = MaterialTheme.typography.bodySmall)
-                }
-                if (c.status == ConnectionStatus.WAITING) TextButton(onClick = { vm.showLink(c.id) }, modifier = Modifier.testTag("show-link-${c.id}")) { Text("Ver link") }
-                TextButton(onClick = { confirm = c }, modifier = Modifier.testTag("disconnect-${c.id}")) {
-                    Text(if (c.status == ConnectionStatus.ENDED) "Apagar" else "Desconectar")
-                }
-            }
-            HorizontalDivider()
-        }
-        Spacer(Modifier.height(16.dp))
-        NotifyChecks(rememberNotifyHealth(state, vm), vm)
-        Spacer(Modifier.height(16.dp))
-        Text("Nova conexão", style = MaterialTheme.typography.titleMedium)
-        OutlinedTextField(relay, { relay = it }, Modifier.fillMaxWidth().testTag("relay"),
-            label = { Text("Relé") }, placeholder = { Text("https://relé.exemplo.com") }, singleLine = true,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false))
-        Text("O relé só guarda mensagens cifradas; ele não consegue ler os cards.", style = MaterialTheme.typography.bodySmall)
-        Button(onClick = { vm.newConnection(relay) }, enabled = relay.isNotBlank() && !state.busy, modifier = Modifier.testTag("new-connection")) {
-            Text("Criar link de conexão")
-        }
-    }
-    confirm?.let { c ->
-        AlertDialog(
-            onDismissRequest = { confirm = null },
-            title = { Text("Desconectar ${c.clientName ?: "este link"}?") },
-            text = { Text("Os cards dele saem do aparelho, e ele deixa de conseguir mandar novos. Para voltar, crie outro link.") },
-            confirmButton = { Button(onClick = { vm.remove(c.id, "Desconectado"); confirm = null }, modifier = Modifier.testTag("confirm-disconnect")) { Text("Desconectar") } },
-            dismissButton = { TextButton(onClick = { confirm = null }) { Text("Voltar") } },
-        )
-    }
-}
-
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun ListScreen(state: UiState, vm: AppViewModel, onPick: () -> Unit) {
+fun ListScreen(state: UiState, vm: AppActions, onPick: () -> Unit) {
     Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         state.connections.filter { it.status == ConnectionStatus.ACTIVE && it.supports(Actions.OPEN) }.forEach { c ->
             val decks = c.queue?.decks.orEmpty().filter { it.flow }
@@ -348,25 +348,4 @@ fun rememberNotifyHealth(state: UiState, vm: AppViewModel): List<NotifyHealth.Ch
         onDispose { lifecycle.removeObserver(observer) }
     }
     return remember(tick, state.app.pushEndpoint, state.app.pushRegistered, state.connections.size) { vm.notifyHealth() }
-}
-
-@Composable
-fun NotifyChecks(checks: List<NotifyHealth.Check>, vm: AppViewModel) {
-    val activity = LocalContext.current as? android.app.Activity
-    Column(Modifier.fillMaxWidth().testTag("push-status"), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text("Avisos com o app fechado", style = MaterialTheme.typography.titleMedium)
-        checks.forEach { c ->
-            Row(Modifier.fillMaxWidth().testTag("check-${c.id}"), verticalAlignment = Alignment.CenterVertically) {
-                Text(when (c.ok) { true -> "✓"; false -> "✗"; null -> "•" }, Modifier.padding(end = 10.dp),
-                    color = when (c.ok) { true -> Color(0xFF2B9A66); false -> MaterialTheme.colorScheme.error; null -> MaterialTheme.colorScheme.onSurfaceVariant },
-                    style = MaterialTheme.typography.titleMedium)
-                Column(Modifier.weight(1f)) {
-                    Text(c.label, style = MaterialTheme.typography.bodyMedium)
-                    Text(c.detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                if (c.fix != null && activity != null) TextButton(onClick = { NotifyHealth.fix(activity, c.fix) { vm.retryPush() } },
-                    modifier = Modifier.testTag("fix-${c.id}")) { Text(c.fixLabel ?: "Corrigir") }
-            }
-        }
-    }
 }
