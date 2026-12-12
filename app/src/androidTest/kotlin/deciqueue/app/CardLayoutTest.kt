@@ -63,6 +63,13 @@ import java.io.File
 @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @RunWith(AndroidJUnit4::class)
 class CardLayoutTest {
+    init {
+        // A busy test machine can keep Compose from settling within the default wait; waiting
+        // longer changes nothing that is checked.
+        androidx.test.espresso.IdlingPolicies.setIdlingResourceTimeout(60, java.util.concurrent.TimeUnit.SECONDS)
+        androidx.test.espresso.IdlingPolicies.setMasterPolicyTimeout(120, java.util.concurrent.TimeUnit.SECONDS)
+    }
+
     @get:Rule val rule = createAndroidComposeRule<ComponentActivity>()
     @get:Rule val name = TestName()
 
@@ -177,17 +184,33 @@ class CardLayoutTest {
         device.waitForIdle()
     }
 
+    private fun shots(): File? = instrumentation.targetContext.getExternalFilesDir("ui-shots")
+
     /** Scrolls the control into view and checks it is whole and inside the safe area. */
     private fun assertWhole(tag: String) {
-        rule.onNodeWithTag(tag, useUnmergedTree = true).performScrollTo()
-        rule.waitForIdle()
-        device.waitForIdle()
+        // UiAutomator reads the accessibility tree, which can lag behind a scroll on a busy
+        // device: scroll again and look again before calling it missing. What is checked
+        // once found does not change.
+        var seen: androidx.test.uiautomator.UiObject2? = null
+        for (attempt in 1..3) {
+            rule.onNodeWithTag(tag, useUnmergedTree = true).performScrollTo()
+            rule.waitForIdle()
+            device.waitForIdle()
+            // A missed accessibility event leaves UiAutomator reading nodes from before the
+            // scroll (seen in a run: an option above the top of the scroll area). Read afresh.
+            // Setting the service info again clears UiAutomation's node cache (any Android version).
+            if (attempt > 1) instrumentation.uiAutomation.let { ua -> ua.serviceInfo = ua.serviceInfo }
+            seen = device.wait(Until.findObject(By.res(tag)), 5_000)
+            if (seen != null) break
+        }
         val size = rule.onNodeWithTag(tag, useUnmergedTree = true).fetchSemanticsNode().size
-        val seen = device.wait(Until.findObject(By.res(tag)), 5_000) ?: run {
+        val found = seen ?: run {
             val card = device.findObject(By.res("details-card"))?.visibleBounds
+            // What UiAutomator saw, for the report.
+            runCatching { device.dumpWindowHierarchy(File(shots(), "$config-${name.methodName}-$tag.xml")) }
             fail("[$config] $tag is not on screen (card at $card, safe area ${safeArea()}, keyboard per window ${imeInsets()})"); return
         }
-        val b = seen.visibleBounds
+        val b = found.visibleBounds
         val safe = safeArea()
         assertTrue("[$config] $tag is cut: sees ${b.width()}x${b.height()} of ${size.width}x${size.height}",
             b.width() >= size.width - 2 && b.height() >= size.height - 2)
@@ -237,7 +260,7 @@ class CardLayoutTest {
     }
 
     @After fun screenshot() {
-        val dir = instrumentation.targetContext.getExternalFilesDir("ui-shots") ?: return
+        val dir = shots() ?: return
         device.takeScreenshot(File(dir, "$config-${name.methodName}.png"))
     }
 }

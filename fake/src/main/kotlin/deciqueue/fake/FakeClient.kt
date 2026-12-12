@@ -68,7 +68,7 @@ class FakeClient(link: ConnectionLink, val name: String = "Fake client") {
         results[a.opId]?.let { send(Type.RESULT, it); return }
         val r = apply(a)
         results[a.opId] = r
-        log += "${a.action} ${a.cardId ?: ""} ${a.optionId ?: a.text ?: a.minutes ?: a.deck ?: ""} -> ${if (r.ok) "ok" else r.error?.code}"
+        log += "${a.action} ${a.cardId ?: ""} ${a.optionId ?: a.text ?: a.minutes ?: a.deck ?: ""}${if (a.fromAudio == true) " [audio]" else ""} -> ${if (r.ok) "ok" else r.error?.code}"
         println("  (version ${a.version ?: "-"})")
         println(log.last())
         send(Type.RESULT, r)
