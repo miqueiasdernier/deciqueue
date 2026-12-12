@@ -132,12 +132,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun showLink(id: String) = _state.update { it.copy(showing = id) }
 
-    /** Which way the app is woken while closed, for the Connections screen. */
-    fun pushStatus(): String {
-        val distributor = Push.distributor(getApplication())
-        return if (distributor != null && engine.state().pushEndpoint != null) "Aviso com o app fechado: na hora, pelo distribuidor $distributor."
-        else "Aviso com o app fechado: a cada 15 minutos. Para receber na hora, instale um distribuidor UnifiedPush (por exemplo, o ntfy) e abra o app de novo."
-    }
+    /** What has to hold for a card to notify while the app is closed (Connections screen). */
+    fun notifyHealth(): List<NotifyHealth.Check> = NotifyHealth.checks(getApplication(), engine)
+
+    /** Tells the relays the push endpoint again (after a refusal or a relay that was down). */
+    fun retryPush() = io(null) { engine.registerPush(); null }
 
     fun closeLink() = _state.update { it.copy(showing = null) }
 

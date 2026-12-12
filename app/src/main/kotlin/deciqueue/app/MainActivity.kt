@@ -44,6 +44,12 @@ import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.Lifecycle
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.Alignment
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -151,6 +157,15 @@ fun App(vm: AppViewModel) {
                 }
             }
         }
+        // A notification that never comes is invisible: say so on every screen but the one that fixes it.
+        val health = rememberNotifyHealth(state, vm)
+        if (screen != Screen.CONNECTIONS && state.connections.any { it.status == ConnectionStatus.ACTIVE } &&
+            health.any { it.ok == false && it.id != "background" }) {
+            Card(Modifier.fillMaxWidth().padding(vertical = 4.dp).clickable { screen = Screen.CONNECTIONS }.testTag("notify-warning")) {
+                Text("Os avisos com o app fechado podem não chegar. Toque para ver o que falta.", Modifier.padding(12.dp),
+                    style = MaterialTheme.typography.bodyMedium)
+            }
+        }
         Spacer(Modifier.height(8.dp))
 
         state.asking?.let { AcceptDialog(it, vm) }
@@ -245,12 +260,13 @@ fun ConnectionsScreen(state: UiState, vm: AppViewModel) {
             HorizontalDivider()
         }
         Spacer(Modifier.height(16.dp))
+        NotifyChecks(rememberNotifyHealth(state, vm), vm)
+        Spacer(Modifier.height(16.dp))
         Text("Nova conexão", style = MaterialTheme.typography.titleMedium)
         OutlinedTextField(relay, { relay = it }, Modifier.fillMaxWidth().testTag("relay"),
             label = { Text("Relé") }, placeholder = { Text("https://relé.exemplo.com") }, singleLine = true,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false))
         Text("O relé só guarda mensagens cifradas; ele não consegue ler os cards.", style = MaterialTheme.typography.bodySmall)
-        Text(remember(state.app.pushEndpoint) { vm.pushStatus() }, Modifier.testTag("push-status"), style = MaterialTheme.typography.bodySmall)
         Button(onClick = { vm.newConnection(relay) }, enabled = relay.isNotBlank() && !state.busy, modifier = Modifier.testTag("new-connection")) {
             Text("Criar link de conexão")
         }
@@ -317,4 +333,38 @@ private fun statusText(s: String) = when (s) {
     States.SNOOZED -> "adiado"
     States.AWAITING_CONTEXT -> "esperando contexto"
     else -> null
+}
+
+/** The checklist, read again each time the app comes back (the person may have fixed something in Settings). */
+@Composable
+fun rememberNotifyHealth(state: UiState, vm: AppViewModel): List<NotifyHealth.Check> {
+    var tick by remember { mutableStateOf(0) }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(lifecycle) {
+        val observer = LifecycleEventObserver { _, e -> if (e == Lifecycle.Event.ON_RESUME) tick++ }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+    return remember(tick, state.app.pushEndpoint, state.app.pushRegistered, state.connections.size) { vm.notifyHealth() }
+}
+
+@Composable
+fun NotifyChecks(checks: List<NotifyHealth.Check>, vm: AppViewModel) {
+    val activity = LocalContext.current as? android.app.Activity
+    Column(Modifier.fillMaxWidth().testTag("push-status"), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text("Avisos com o app fechado", style = MaterialTheme.typography.titleMedium)
+        checks.forEach { c ->
+            Row(Modifier.fillMaxWidth().testTag("check-${c.id}"), verticalAlignment = Alignment.CenterVertically) {
+                Text(when (c.ok) { true -> "✓"; false -> "✗"; null -> "•" }, Modifier.padding(end = 10.dp),
+                    color = when (c.ok) { true -> Color(0xFF2B9A66); false -> MaterialTheme.colorScheme.error; null -> MaterialTheme.colorScheme.onSurfaceVariant },
+                    style = MaterialTheme.typography.titleMedium)
+                Column(Modifier.weight(1f)) {
+                    Text(c.label, style = MaterialTheme.typography.bodyMedium)
+                    Text(c.detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                if (c.fix != null && activity != null) TextButton(onClick = { NotifyHealth.fix(activity, c.fix) { vm.retryPush() } },
+                    modifier = Modifier.testTag("fix-${c.id}")) { Text(c.fixLabel ?: "Corrigir") }
+            }
+        }
+    }
 }

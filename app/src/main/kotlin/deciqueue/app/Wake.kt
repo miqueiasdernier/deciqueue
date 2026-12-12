@@ -50,6 +50,7 @@ class WakeService : PushService() {
     private val engine get() = (application as DeciQueueApp).engine
 
     override fun onNewEndpoint(endpoint: PushEndpoint, instance: String) {
+        NotifyHealth.registrationOk(this)
         Thread { engine.setPush(endpoint.url) }.start()
         SyncWorker.now(this)
     }
@@ -57,7 +58,8 @@ class WakeService : PushService() {
     /** The content is ignored on purpose: the relay sends none. */
     override fun onMessage(message: PushMessage, instance: String) = SyncWorker.now(this)
 
-    override fun onRegistrationFailed(reason: FailedReason, instance: String) = Unit
+    override fun onRegistrationFailed(reason: FailedReason, instance: String) =
+        NotifyHealth.registrationFailed(this, reason.name)
 
     override fun onUnregistered(instance: String) {
         Thread { engine.setPush(null) }.start()
@@ -69,6 +71,7 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
     override suspend fun doWork(): Result {
         // On screen, the app's own long polls already read the mailboxes.
         if (DeciQueueApp.visible) return Result.success()
+        NotifyHealth.ranInBackground(applicationContext)
         val engine = (applicationContext as DeciQueueApp).engine
         engine.registerPush()
         var failed = false
