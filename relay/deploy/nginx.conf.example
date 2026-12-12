@@ -3,8 +3,9 @@ server {
     listen 443 ssl;
     server_name relay.example.com;
 
-    # Encrypted messages are at most 64 KB; leave room for JSON framing.
-    client_max_body_size 128k;
+    # Encrypted messages are at most 64 KB; recordings sent for transcription
+    # are larger (two minutes are about 240 KB, the relay takes up to 1.5 MB).
+    client_max_body_size 2m;
 
     location / {
         # The address where the relay listens (RELAY_BIND:RELAY_PORT), over the tunnel.

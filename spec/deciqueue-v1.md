@@ -35,7 +35,7 @@ with `p` (§6.2), receives its own relay token, and sends `hello` (§4.1).
 The app shows "<client name> wants to connect. Accept?". Until the person
 accepts, the app shows nothing else from that client: it keeps the other
 messages and applies them, in order, once accepted. If they decline, the
-app deletes the mailbox, and the client gets `404` from then on (§6.5).
+app deletes the mailbox, and the client gets `404` from then on (§6.6).
 The same happens when the person later disconnects the client. A link pairs one client: every client gets its own link.
 
 A client must accept only `https` relays, except on loopback (tests).
@@ -224,7 +224,23 @@ resolves only to public addresses (no loopback, private, link-local or
 unique-local ones), else `422 invalid_value`; the relay does not follow
 redirects.
 
-### 6.5 Delete
+### 6.5 Transcription (optional)
+
+`POST /v1/mailboxes/{mailbox}/transcribe` with the app token of a paired
+mailbox and the recording as the body (`Content-Type: audio/*`, at most
+1.5 MB) → `200 {"text":"…"}`. The app sends the text it got back as it sends
+typed text, with `from_audio: true` (§5); the message contract does not
+change. A relay without a transcription service answers
+`503 transcription_unavailable`; a failing service gives
+`502 transcription_failed`; `415` for a body that is not audio, `413` for
+one too long, `429 too_many_transcriptions` past 60 an hour per mailbox.
+
+This is the one exception to "the relay never sees content": the recording
+passes through the relay to its transcription service in the clear (over
+TLS), and neither keeps it. An app that wants none of this offers typed
+text only.
+
+### 6.6 Delete
 
 `DELETE /v1/mailboxes/{mailbox}` with either token: the mailbox and its
 messages are gone; the other side gets `404` from then on.

@@ -139,6 +139,7 @@ class RelayTest {
             for ((method, path) in listOf(
                 "GET" to "to-app", "GET" to "to-client", "POST" to "to-app", "POST" to "to-client",
                 "DELETE" to "to-app?through=9", "DELETE" to "to-client?through=9", "PUT" to "push", "DELETE" to "",
+                "POST" to "transcribe",
             )) {
                 val c = java.net.URI("${server.url}/v1/mailboxes/$box/$path".trimEnd('/')).toURL().openConnection() as java.net.HttpURLConnection
                 c.requestMethod = method
@@ -171,6 +172,92 @@ class RelayTest {
             assertEquals(403, assertFailsWith<RelayException> { RelayClient(closed.url).create("abc") }.status)
         } finally {
             closed.stop()
+        }
+    }
+}
+
+class TranscriptionTest {
+    private val heard = mutableListOf<Pair<Int, String>>()
+    private var failing = false
+    private val server = RelayServer(transcriber = { audio, type ->
+        if (failing) throw java.io.IOException("down")
+        heard += audio.size to type
+        "texto falado"
+    }).start()
+    private val relay = RelayClient(server.url)
+
+    private fun paired(): Pair<Created, Claimed> {
+        val (key, pairing) = ConnectionLink.newSecrets()
+        val created = relay.create(ConnectionLink(server.url, "placeholder00", key, pairing).pairingHash)
+        return created to relay.claim(created.mailbox, pairing)
+    }
+
+    @Test
+    fun `the app gets the text of its recording, and only the app of a paired mailbox may ask`() {
+        val (created, claimed) = paired()
+        assertEquals("texto falado", relay.transcribe(created.mailbox, created.appToken, ByteArray(2048) { 1 }, "audio/mp4"))
+        assertEquals(listOf(2048 to "audio/mp4"), heard)
+        assertEquals(403, assertFailsWith<RelayException> { relay.transcribe(created.mailbox, claimed.clientToken, ByteArray(10), "audio/mp4") }.status)
+
+        val (key, pairing) = ConnectionLink.newSecrets()
+        val unpaired = relay.create(ConnectionLink(server.url, "placeholder00", key, pairing).pairingHash)
+        assertEquals(403, assertFailsWith<RelayException> { relay.transcribe(unpaired.mailbox, unpaired.appToken, ByteArray(10), "audio/mp4") }.status)
+    }
+
+    @Test
+    fun `refuses what is not audio, too long or empty, and says when the service fails`() {
+        val (created, _) = paired()
+        val box = created.mailbox; val t = created.appToken
+        assertEquals(415, assertFailsWith<RelayException> { relay.transcribe(box, t, ByteArray(10), "text/plain") }.status)
+        assertEquals(413, assertFailsWith<RelayException> { relay.transcribe(box, t, ByteArray(RelayServer.MAX_AUDIO + 1), "audio/mp4") }.status)
+        assertEquals(400, assertFailsWith<RelayException> { relay.transcribe(box, t, ByteArray(0), "audio/mp4") }.status)
+        failing = true
+        assertEquals("transcription_failed", assertFailsWith<RelayException> { relay.transcribe(box, t, ByteArray(10), "audio/mp4") }.code)
+        assertTrue(heard.isEmpty())
+    }
+
+    @Test
+    fun `at most an hour's quota per mailbox`() {
+        val (created, _) = paired()
+        repeat(RelayServer.TRANSCRIBE_PER_HOUR) { relay.transcribe(created.mailbox, created.appToken, ByteArray(4), "audio/mp4") }
+        assertEquals(429, assertFailsWith<RelayException> { relay.transcribe(created.mailbox, created.appToken, ByteArray(4), "audio/mp4") }.status)
+    }
+
+    @Test
+    fun `a relay without a transcription service says so`() {
+        val plain = RelayServer().start()
+        try {
+            val r = RelayClient(plain.url)
+            val (key, pairing) = ConnectionLink.newSecrets()
+            val created = r.create(ConnectionLink(plain.url, "placeholder00", key, pairing).pairingHash)
+            r.claim(created.mailbox, pairing)
+            assertEquals("transcription_unavailable", assertFailsWith<RelayException> { r.transcribe(created.mailbox, created.appToken, ByteArray(4), "audio/mp4") }.code)
+        } finally {
+            plain.stop()
+        }
+    }
+
+    @Test
+    fun `the OpenAI-compatible service gets the key, the model, the language and the file`() {
+        var auth: String? = null
+        var body = ""
+        val fake = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+        fake.createContext("/v1/audio/transcriptions") { ex ->
+            auth = ex.requestHeaders.getFirst("Authorization")
+            body = ex.requestBody.readBytes().decodeToString()
+            val out = """{"text":" olá mundo "}""".toByteArray()
+            ex.sendResponseHeaders(200, out.size.toLong()); ex.responseBody.use { it.write(out) }
+        }
+        fake.start()
+        try {
+            val t = deciqueue.relay.OpenAiCompatibleTranscriber("http://127.0.0.1:${fake.address.port}/v1/audio/transcriptions", "chave-de-teste", "whisper-large-v3-turbo", "pt")
+            assertEquals("olá mundo", t.transcribe("AUDIO".toByteArray(), "audio/mp4"))
+            assertEquals("Bearer chave-de-teste", auth)
+            assertTrue("name=\"model\"\r\n\r\nwhisper-large-v3-turbo" in body, body)
+            assertTrue("name=\"language\"\r\n\r\npt" in body, body)
+            assertTrue("filename=\"audio.m4a\"" in body && "AUDIO" in body, body)
+        } finally {
+            fake.stop(0)
         }
     }
 }

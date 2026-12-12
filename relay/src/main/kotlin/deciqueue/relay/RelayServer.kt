@@ -46,6 +46,8 @@ class RelayServer(
     private val allowFrom: Set<String> = emptySet(),
     private val localPush: Boolean = false,
     private val clock: () -> Instant = Instant::now,
+    /** Optional: turns the app's recordings into text (§ transcription). Without it the endpoint says 503. */
+    private val transcriber: Transcriber? = null,
 ) {
     private val server = HttpServer.create(InetSocketAddress(host, port), 0)
     private val lock = Object()
@@ -53,6 +55,7 @@ class RelayServer(
     private val db: Connection = DriverManager.getConnection("jdbc:sqlite:$database")
     private val pushPool = Executors.newSingleThreadExecutor { Thread(it, "relay-push").apply { isDaemon = true } }
     private val creations = mutableMapOf<String, ArrayDeque<Instant>>()
+    private val transcriptions = mutableMapOf<String, ArrayDeque<Instant>>()
 
     /** Wake-ups posted to push endpoints, for tests. */
     val pushes = mutableListOf<String>()
@@ -111,6 +114,7 @@ class RelayServer(
                         parts.size == 3 && m == "DELETE" -> deleteMailbox(ex, id)
                         parts.size == 4 && parts[3] == "claim" && m == "POST" -> claim(ex, id)
                         parts.size == 4 && parts[3] == "push" && m == "PUT" -> push(ex, id)
+                        parts.size == 4 && parts[3] == "transcribe" && m == "POST" -> transcribe(ex, id)
                         parts.size == 4 && parts[3] in listOf(TO_APP, TO_CLIENT) -> when (m) {
                             "POST" -> post(ex, id, parts[3])
                             "GET" -> read(ex, id, parts[3])
@@ -302,6 +306,44 @@ class RelayServer(
         ex.sendResponseHeaders(204, -1)
     }
 
+    /**
+     * The app's recording in, its text out. Only the app side of a paired
+     * mailbox may ask, at most [TRANSCRIBE_PER_HOUR] times an hour, for at
+     * most [MAX_AUDIO] bytes (about two minutes of speech). The audio and the
+     * text are kept nowhere and logged never; the log line has the size, the
+     * status and the time it took.
+     */
+    private fun transcribe(ex: HttpExchange, id: String) {
+        synchronized(lock) {
+            val box = box(id) ?: throw Fail(404, "not_found", "unknown mailbox")
+            val token = bearer(ex) ?: throw Fail(401, "unauthenticated", "token required")
+            if (!MessageDigest.isEqual(hash(token).toByteArray(), box.appToken.toByteArray())) throw Fail(403, "forbidden", "only the app transcribes")
+            if (box.clientToken == null) throw Fail(403, "forbidden", "mailbox not paired")
+        }
+        val service = transcriber ?: throw Fail(503, "transcription_unavailable", "this relay does not transcribe")
+        val type = ex.requestHeaders.getFirst("Content-Type")?.takeIf { it.startsWith("audio/") }
+            ?: throw Fail(415, "unsupported_media_type", "send the recording as audio/*")
+        val audio = ex.requestBody.readNBytes(MAX_AUDIO + 1)
+        if (audio.size > MAX_AUDIO) throw Fail(413, "too_large", "recording too long")
+        if (audio.isEmpty()) throw Fail(400, "invalid_request", "empty recording")
+        val now = clock()
+        synchronized(transcriptions) {
+            val recent = transcriptions.getOrPut(id) { ArrayDeque() }
+            while (recent.isNotEmpty() && recent.first().isBefore(now.minus(Duration.ofHours(1)))) recent.removeFirst()
+            if (recent.size >= TRANSCRIBE_PER_HOUR) throw Fail(429, "too_many_transcriptions", "try again later")
+            recent.addLast(now)
+        }
+        val started = System.nanoTime()
+        val text = try {
+            service.transcribe(audio, type)
+        } catch (e: Exception) {
+            log("transcription for mailbox ${id.take(6)}: ${audio.size / 1024} KB failed (${e.javaClass.simpleName}) in ${(System.nanoTime() - started) / 1_000_000} ms")
+            throw Fail(502, "transcription_failed", "the transcription service failed")
+        }
+        log("transcription for mailbox ${id.take(6)}: ${audio.size / 1024} KB, ok in ${(System.nanoTime() - started) / 1_000_000} ms")
+        json(ex, 200, buildJsonObject { put("text", text) })
+    }
+
     private fun deleteMailbox(ex: HttpExchange, id: String) {
         synchronized(lock) {
             val box = box(id) ?: throw Fail(404, "not_found", "unknown mailbox")
@@ -403,6 +445,9 @@ class RelayServer(
         const val TO_APP = "to-app"
         const val TO_CLIENT = "to-client"
         const val MAX_MESSAGE = 64 * 1024
+        /** About two minutes of speech in AAC at 64 kbit/s. */
+        const val MAX_AUDIO = 1536 * 1024
+        const val TRANSCRIBE_PER_HOUR = 60
         const val MAX_PENDING = 2000
         const val MAX_MAILBOXES = 10_000
         const val CREATE_PER_HOUR = 30

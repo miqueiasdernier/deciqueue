@@ -26,6 +26,7 @@ class RelayException(val status: Int, val code: String, message: String) : IOExc
 @Serializable data class Stored(val seq: Long, val data: String)
 @Serializable data class Page(val messages: List<Stored> = emptyList(), val last: Long = 0)
 @Serializable data class PushRequest(val endpoint: String)
+@Serializable data class Transcription(val text: String)
 @Serializable private data class ErrBody(val error: ErrDetail)
 @Serializable private data class ErrDetail(val code: String, val message: String = "")
 
@@ -51,6 +52,26 @@ class RelayClient(val relay: String, private val http: OkHttpClient = defaultHtt
 
     fun setPush(mailbox: String, token: String, endpoint: String) {
         call<Unit?>("PUT", "/v1/mailboxes/$mailbox/push", token, V1Json.encodeToString(PushRequest(endpoint)))
+    }
+
+    /**
+     * The relay's text for a recording the app made (the app side only). The
+     * audio goes in the clear to the relay and its transcription service, and
+     * nowhere else; what the app then sends with the text is sealed as always.
+     */
+    fun transcribe(mailbox: String, token: String, audio: ByteArray, contentType: String): String {
+        val req = Request.Builder().url((base + "/v1/mailboxes/$mailbox/transcribe").toHttpUrl())
+            .post(audio.toRequestBody(contentType.toMediaType()))
+            .header("Accept", "application/json").header("Authorization", "Bearer $token")
+            .build()
+        http.newBuilder().readTimeout(90, TimeUnit.SECONDS).build().newCall(req).execute().use { res ->
+            val text = res.body?.string().orEmpty()
+            if (!res.isSuccessful) {
+                val err = runCatching { V1Json.decodeFromString<ErrBody>(text).error }.getOrNull()
+                throw RelayException(res.code, err?.code ?: "http_${res.code}", err?.message ?: text.take(200))
+            }
+            return V1Json.decodeFromString<Transcription>(text).text
+        }
     }
 
     fun delete(mailbox: String, token: String) {

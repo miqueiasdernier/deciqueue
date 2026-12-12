@@ -9,6 +9,14 @@ key: messages are sealed end to end, and a push wake-up carries no content.
   put it behind a reverse proxy that terminates TLS.
 - `RELAY_ALLOW_FROM` limits which socket addresses may connect (the proxy).
 - `GET /health` answers `{"ok":true}`.
+- Optional voice answers: with `RELAY_TRANSCRIBE_KEY` set, the app of a
+  paired mailbox may send a recording to `POST /v1/mailboxes/{id}/transcribe`
+  and get its text back (spec §6.5). The relay forwards it to an
+  OpenAI-compatible transcription API (`RELAY_TRANSCRIBE_URL`, default
+  Groq; `RELAY_TRANSCRIBE_MODEL`, default `whisper-large-v3-turbo`;
+  `RELAY_TRANSCRIBE_LANGUAGE`, default `pt`) and keeps nothing; the log has
+  only the size, the status and the time. The recording is the one thing the
+  relay sees in the clear: leave the key unset to offer typed text only.
 - Mailboxes not claimed within a day of their pairing expiring, and messages
   older than 14 days, are dropped.
 
@@ -23,7 +31,8 @@ loginctl enable-linger "$USER" # keep it up without a login session
 ```
 
 The reverse proxy needs a long read timeout (reads wait up to 25 s), no
-response buffering and a request body limit of about 128 KB:
+response buffering and a request body limit of at least 1 MB (recordings;
+two minutes of the app's audio are about 240 KB):
 see `relay/deploy/nginx.conf.example`.
 
 ## Develop
