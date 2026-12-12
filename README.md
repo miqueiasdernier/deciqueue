@@ -10,10 +10,12 @@ into the client, accept it in the app. Messages go through a mailbox on a
 relay, encrypted end to end with a key that never leaves the link.
 
 Status: **0.2**. Connection by link, accept or decline, the client's cards in
-the client's order with one card on the desk, answering by option or by free
-text, skip, snooze, star, asking for context, decks, one-time URLs for
-protected links, an offline outbox, and notifications while the app is
-closed. QR, audio and complements come next.
+the client's order with one card on the desk, answering by option, by free
+text or by voice (transcribed by the relay), skip, snooze, star, asking for
+context, decks, links opened in the browser (or read once without signing
+in), an offline outbox, notifications while the app is closed, and a
+Settings page for connections, notifications and the microphone. QR and
+complements come next.
 
 Notifications never carry content through a third party. The relay posts a
 body-less wake-up to a [UnifiedPush](https://unifiedpush.org) endpoint (a
