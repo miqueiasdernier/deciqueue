@@ -94,6 +94,8 @@ A card, new or changed, always complete. The app keeps the highest
  "context_request":{"text":"…","at":"…","state":"sent | received | answered","reply":"…"},
  "complement_until":"…",
  "answers":[{"option_id":"1","option_label":"Blue","text":"…","from_audio":false,"channel":"app","at":"…"}],
+ "origin":{"kind":"agent | session | person","agent":"Ana","system":"…","project":"…",
+           "session":"…","task":"…","artifact":"…","label":"…","url":"…"},
  "version":3}
 ```
 
@@ -109,6 +111,19 @@ A card, new or changed, always complete. The app keeps the highest
   comments). It may also offer a read-only copy without signing in, through a
   one-time URL asked for with `open_link` (§5).
 - `complement_until`: until when `complement` is accepted (absent: never).
+- `origin`: where the card comes from, so the person knows who they answer.
+  The client fills it from its own records (who owns the card, its project,
+  session, task, artifact), never from the text of whoever asked. `kind`:
+  `agent` (an agent acting for the client; `agent` is its display name),
+  `session` (a work session of the client) or `person`. All other fields are
+  optional: `system` (the platform behind the agent), `project`, `session`
+  (its title), `task`, `artifact` (its title), `label` (an origin line the
+  client's platform derives) and `url` (opens the origin in the browser). The
+  app shows "<agent> pergunta" or the project first, the rest on a second
+  line. A card without `origin` falls back to `front`, then `owner`, then the
+  client's name; the app never shows an id. A change of origin may arrive at
+  the same `version`: the app takes it.
+- `owner`: a display name (the agent, or the project), never an id.
 
 ### 4.3 `card_gone`
 

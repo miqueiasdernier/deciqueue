@@ -129,10 +129,25 @@ data class Card(
     @SerialName("context_request") val contextRequest: ContextRequest? = null,
     @SerialName("complement_until") val complementUntil: String? = null,
     val answers: List<CardAnswer> = emptyList(),
+    val origin: CardOrigin? = null,
     val version: Long,
 ) {
     val finished: Boolean get() = status == States.ANSWERED || status == States.CANCELLED
 }
+
+/** Where a card comes from (§4.2), filled by the client from its own records. */
+@Serializable
+data class CardOrigin(
+    val kind: String = "",
+    val agent: String? = null,
+    val system: String? = null,
+    val project: String? = null,
+    val session: String? = null,
+    val task: String? = null,
+    val artifact: String? = null,
+    val label: String? = null,
+    val url: String? = null,
+)
 
 @Serializable
 data class CardGone(val id: String, val reason: String? = null)
