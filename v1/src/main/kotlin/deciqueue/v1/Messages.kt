@@ -47,7 +47,8 @@ object Actions {
     const val OPEN = "open"
     const val OPEN_LINK = "open_link"
     const val PRESENTED = "presented"
-    val optional = listOf(COMPLEMENT, REQUEST_CONTEXT, SNOOZE, SKIP, MARK, OPEN, OPEN_LINK, PRESENTED)
+    const val DECLINE = "decline"
+    val optional = listOf(COMPLEMENT, REQUEST_CONTEXT, SNOOZE, SKIP, MARK, OPEN, OPEN_LINK, PRESENTED, DECLINE)
 }
 
 object Kinds {
@@ -64,6 +65,7 @@ object States {
     const val AWAITING_CONTEXT = "awaiting_context"
     const val ANSWERED = "answered"
     const val CANCELLED = "cancelled"
+    const val DECLINED = "declined"
 }
 
 @Serializable
@@ -123,6 +125,8 @@ data class Card(
     val authorizes: String? = null,
     val important: Boolean = false,
     val skipped: Boolean = false,
+    /** The person may answer with free text instead of an option (§4.2); false only for a strict choice. */
+    @SerialName("custom_answer") val customAnswer: Boolean = true,
     val status: String,
     @SerialName("snoozed_until") val snoozedUntil: String? = null,
     @SerialName("can_request_context") val canRequestContext: Boolean = true,
@@ -132,7 +136,10 @@ data class Card(
     val origin: CardOrigin? = null,
     val version: Long,
 ) {
-    val finished: Boolean get() = status == States.ANSWERED || status == States.CANCELLED
+    val finished: Boolean get() = status == States.ANSWERED || status == States.CANCELLED || status == States.DECLINED
+
+    /** Whether the card has a free-text answer field: always on `open`, otherwise unless the client forbids it. */
+    val takesText: Boolean get() = kind == Kinds.OPEN || customAnswer
 }
 
 /** Where a card comes from (§4.2), filled by the client from its own records. */

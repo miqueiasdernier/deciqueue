@@ -39,6 +39,8 @@ class FakeClient(link: ConnectionLink, val name: String = "Fake client") {
     private val results = mutableMapOf<String, Result>()
     private var cursor = 0L
     val log = mutableListOf<String>()
+    /** Cards the person deleted (decline): the owner would be told they chose not to answer. */
+    val declined = mutableListOf<String>()
 
     fun start() {
         send(Type.HELLO, Hello(name, actions = Actions.optional))
@@ -72,6 +74,8 @@ class FakeClient(link: ConnectionLink, val name: String = "Fake client") {
         println("  (version ${a.version ?: "-"})")
         println(log.last())
         send(Type.RESULT, r)
+        // A deleted card leaves the queue for good, with its own reason (§4.3).
+        r.card?.takeIf { r.ok && it.status == States.DECLINED }?.let { send(Type.CARD_GONE, CardGone(it.id, "declined: deleted by the person in the app")) }
         sendQueue()
     }
 
@@ -99,6 +103,7 @@ class FakeClient(link: ConnectionLink, val name: String = "Fake client") {
                 val option = a.optionId?.let { id -> card.options.firstOrNull { it.id == id } ?: return fail(a, "invalid_value", "no such option") }
                 if (option == null && a.text.isNullOrBlank()) return fail(a, "invalid_value", "an option or a text")
                 if (option != null && a.text != null) return fail(a, "invalid_value", "an option or a text, not both")
+                if (option == null && !card.takesText) return fail(a, "invalid_value", "this card takes one of its options, not a text")
                 changed(card.copy(status = States.ANSWERED, answers = card.answers + CardAnswer(option?.id, option?.label, a.text, a.fromAudio == true, "app", Instant.now().toString())))
             }
             Actions.SNOOZE -> {
@@ -134,6 +139,11 @@ class FakeClient(link: ConnectionLink, val name: String = "Fake client") {
             Actions.OPEN_LINK -> card?.link?.let { Result(a.opId, true, url = it.url + "?once=" + a.opId.take(8)) } ?: fail(a, "invalid_value", "no link")
             Actions.PRESENTED -> Result(a.opId, true)
             Actions.COMPLEMENT -> fail(a, "not_actionable", "the fake client takes no complements")
+            Actions.DECLINE -> {
+                // The owner would be told: the person deleted the card and chose not to answer.
+                declined += card!!.id
+                changed(card.copy(status = States.DECLINED))
+            }
             else -> fail(a, "not_supported", a.action)
         }
     }
@@ -174,6 +184,9 @@ class FakeClient(link: ConnectionLink, val name: String = "Fake client") {
             Card("f4", "F-4", owner = "Fake session", question = "Approve the plan after reading it?", kind = Kinds.READ,
                 options = listOf(CardOption("ok", "Approve"), CardOption("redo", "Ask for changes")),
                 link = CardLink("https://example.com/plan", "The plan", 5, protected = true), urgency = "whenever", status = States.OPEN, version = 1),
+            Card("f5", "F-5", owner = "Fake session", question = "Which environment runs the migration?", kind = Kinds.CHOICE,
+                options = listOf(CardOption("dev", "Development"), CardOption("prod", "Production")), customAnswer = false,
+                urgency = "whenever", status = States.OPEN, version = 1),
         )
     }
 }

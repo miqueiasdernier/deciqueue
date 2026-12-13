@@ -88,8 +88,8 @@ A card, new or changed, always complete. The app keeps the highest
  "link":{"url":"…","label":"…","read_minutes":5,"protected":false},
  "urgency":"now | today | week | whenever", "effort":"quick | medium | long",
  "due_at":"…", "overdue":false, "blocks":"…", "authorizes":"…",
- "important":false, "skipped":false,
- "status":"open | on_desk | snoozed | awaiting_context | answered | cancelled",
+ "important":false, "skipped":false, "custom_answer":true,
+ "status":"open | on_desk | snoozed | awaiting_context | answered | cancelled | declined",
  "snoozed_until":"…", "can_request_context":true,
  "context_request":{"text":"…","at":"…","state":"sent | received | answered","reply":"…"},
  "complement_until":"…",
@@ -111,6 +111,15 @@ A card, new or changed, always complete. The app keeps the highest
   comments). It may also offer a read-only copy without signing in, through a
   one-time URL asked for with `open_link` (§5).
 - `complement_until`: until when `complement` is accepted (absent: never).
+- `custom_answer` (default `true`, also when absent): the person may answer
+  with their own free text instead of an option, on every kind (`choice`,
+  `yes_no`, `read`; `open` is always text). `false` only when the client
+  declares a strict choice; the client then refuses a text-only answer with
+  `invalid_value`. A text answer is `answer` with `text` and no `option_id`:
+  the client keeps it as text and never turns it into an option.
+- `status` `cancelled`: the owner withdrew the card. `declined`: the person
+  deleted the card without answering (`decline`, §5); the client tells the
+  owner that the person chose not to answer. Both are final.
 - `origin`: where the card comes from, so the person knows who they answer.
   The client fills it from its own records (who owns the card, its project,
   session, task, artifact), never from the text of whoever asked. `kind`:
@@ -132,7 +141,8 @@ A card, new or changed, always complete. The app keeps the highest
 ```
 
 The card no longer needs the person (answered on another channel,
-cancelled, retired). The app removes it.
+cancelled, declined, retired). The app removes it. A card the person
+deleted (`decline`) has a `reason` starting with `declined`.
 
 ### 4.4 `queue`
 
@@ -203,6 +213,7 @@ The client disconnected. The app removes its cards and the connection.
 | `open` | `card_id` (optional), `deck` (optional) | Put a card on the desk: the given one, or the next of the deck. |
 | `open_link` | — | A one-time, read-only URL for a `protected` link, in `result.url`, for reading it without signing in. |
 | `presented` | — | The card was shown to the person. |
+| `decline` | — | "Delete card": the person removes the card from the queue for good, without answering (a lost card, or one that makes no sense). Not an answer and authorizes nothing. The client closes it as `declined` (not `cancelled`), tells the owner that the person deleted the card and chose not to answer, answers with the card (status `declined`) and sends `card_gone`. The app offers it only when the client lists `decline` in `hello.actions`, behind a confirmation. |
 
 Every action is answered by a `result`.
 

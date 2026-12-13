@@ -261,3 +261,18 @@ class TranscriptionTest {
         }
     }
 }
+
+/** Card fields and actions added after the first release (§4.2, §5). */
+class ContractFieldsTest {
+    @Test
+    fun `custom_answer is true unless the client says false, and declined is final`() {
+        val old = V1Json.decodeFromString(Card.serializer(), """{"id":"x","ref":"D-1","question":"Q?","kind":"yes_no","status":"open","version":1}""")
+        kotlin.test.assertTrue(old.customAnswer)
+        kotlin.test.assertTrue(old.takesText)
+        val strict = V1Json.decodeFromString(Card.serializer(), """{"id":"x","ref":"D-1","question":"Q?","kind":"choice","status":"open","custom_answer":false,"version":1}""")
+        kotlin.test.assertFalse(strict.takesText)
+        kotlin.test.assertTrue(strict.copy(kind = Kinds.OPEN).takesText)
+        kotlin.test.assertTrue(strict.copy(status = States.DECLINED).finished)
+        kotlin.test.assertTrue(Actions.DECLINE in Actions.optional)
+    }
+}

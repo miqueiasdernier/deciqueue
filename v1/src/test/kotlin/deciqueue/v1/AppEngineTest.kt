@@ -204,4 +204,58 @@ class AppEngineTest {
         assertEquals(listOf("a", "b"), app.connection(c.id)!!.ordered.map { it.id })
         assertEquals("a", app.connection(c.id)!!.desk?.id)
     }
+
+    @Test
+    fun `deleting a card takes it off the desk at once and the client's card_gone removes it`() {
+        val (c, client) = paired()
+        app.accept(c.id)
+        app.act(c.id, Action(cardId = "b", action = Actions.DECLINE, version = 1))
+        assertEquals("a", app.connection(c.id)!!.desk?.id)
+        val got = client.actions().single()
+        assertEquals(Actions.DECLINE, got.action)
+        assertEquals(1L, got.version)
+
+        client.send(Type.RESULT, Result.serializer(), Result(got.opId, true, card = card("b", version = 2, status = States.DECLINED)))
+        client.send(Type.CARD_GONE, CardGone.serializer(), CardGone("b", "declined: deleted by the person in the app"))
+        client.send(Type.QUEUE, Queue.serializer(), Queue(order = listOf("a"), onDesk = "a"))
+        app.sync(c.id)
+        val after = app.connection(c.id)!!
+        assertFalse("b" in after.cards)
+        assertEquals(listOf("a"), after.ordered.map { it.id })
+        assertTrue(app.state().notices.isEmpty())
+    }
+
+    @Test
+    fun `a refused delete brings the card back with a notice`() {
+        val (c, client) = paired()
+        app.accept(c.id)
+        app.act(c.id, Action(cardId = "b", action = Actions.DECLINE, version = 1))
+        val op = client.actions().single().opId
+        client.send(Type.RESULT, Result.serializer(), Result(op, false, error = ResultError("already_answered", "answered elsewhere")))
+        app.sync(c.id)
+        assertEquals("b", app.connection(c.id)!!.desk?.id)
+        assertEquals("already_answered", app.state().notices.single().code)
+    }
+
+    @Test
+    fun `a client that does not offer decline cannot be asked to delete`() {
+        val c = app.newConnection(server.url)
+        val client = Client(ConnectionLink.parse(c.link.toString())!!)
+        client.send(Type.HELLO, Hello.serializer(), Hello("Old client", actions = Actions.optional - Actions.DECLINE))
+        client.send(Type.CARD, Card.serializer(), card("a"))
+        app.sync(c.id)
+        app.accept(c.id)
+        assertFalse(app.connection(c.id)!!.supports(Actions.DECLINE))
+        kotlin.test.assertFailsWith<IllegalArgumentException> { app.act(c.id, Action(cardId = "a", action = Actions.DECLINE, version = 1)) }
+    }
+
+    @Test
+    fun `a text answer travels as text with no option`() {
+        val (c, client) = paired()
+        app.accept(c.id)
+        app.act(c.id, Action(cardId = "b", action = Actions.ANSWER, text = "Neither: use purple", version = 1, fromAudio = false))
+        val raw = client.side.receive(0).first.single { it.type == Type.ACTION }.body.toString()
+        assertFalse("option_id" in raw, raw)
+        assertTrue("\"text\":\"Neither: use purple\"" in raw, raw)
+    }
 }

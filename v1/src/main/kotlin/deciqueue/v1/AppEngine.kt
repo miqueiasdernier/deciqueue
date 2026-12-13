@@ -400,6 +400,6 @@ class AppEngine(
     }
 
     companion object {
-        val LEAVES_DESK = setOf(Actions.ANSWER, Actions.SNOOZE, Actions.SKIP, Actions.REQUEST_CONTEXT)
+        val LEAVES_DESK = setOf(Actions.ANSWER, Actions.SNOOZE, Actions.SKIP, Actions.REQUEST_CONTEXT, Actions.DECLINE)
     }
 }
