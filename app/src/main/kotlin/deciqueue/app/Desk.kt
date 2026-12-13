@@ -6,6 +6,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.MutableState
 import deciqueue.v1.DeckFilter
 import deciqueue.v1.Decks
+import deciqueue.v1.Origins
 import java.time.Instant
 import android.os.Build
 import android.view.HapticFeedbackConstants
@@ -30,6 +31,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -427,8 +429,8 @@ private fun Band(c: DeskCard) {
             Modifier.fillMaxWidth().height(Strip).background(urgencyColor(card.urgency)).padding(horizontal = 16.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text((if (card.important) "★ " else "") + card.ref + " · " + card.question,
-                Modifier.weight(1f), color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            Text((if (card.important) "★ " else "") + Origins.of(card, c.connection.clientName).short + " · " + card.question,
+                Modifier.weight(1f).testTag("band-text"), color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
             Text(urgencyText(card.urgency), Modifier.padding(start = 8.dp), color = Color.White,
                 style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, maxLines = 1)
@@ -458,6 +460,15 @@ internal fun CardCover(c: DeskCard) {
     Column(Modifier.fillMaxSize().testTag("card-cover")) {
         Band(c)
         Column(Modifier.weight(1f).fillMaxWidth().padding(16.dp)) {
+            // Who asks, before the question: filled by the client from its records (§4.2 origin).
+            val origin = Origins.of(card, c.connection.clientName)
+            Text(origin.head, Modifier.testTag("origin"), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            origin.detail?.let {
+                Text(it, Modifier.testTag("origin-detail"), style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            Spacer(Modifier.height(4.dp))
             Text(card.question, Modifier.testTag("question"),
                 style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold,
                 maxLines = 3, overflow = TextOverflow.Ellipsis)
@@ -592,8 +603,20 @@ private fun CardDetails(c: DeskCard, actions: DetailsActions, leave: (() -> Unit
         modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(top = 16.dp, bottom = 16.dp).testTag("details-scroll"),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Text(listOfNotNull(card.ref, conn.clientName, card.front, card.owner, urgencyText(card.urgency), if (card.overdue) "atrasado" else null)
+        Text(listOfNotNull(card.ref, card.front, urgencyText(card.urgency), if (card.overdue) "atrasado" else null)
             .joinToString(" · "), style = MaterialTheme.typography.labelMedium, modifier = Modifier.testTag("card-meta"))
+        // Who asks: the agent or the session, its project, task and artifact; the session opens in the browser.
+        val origin = Origins.of(card, conn.clientName)
+        Column(Modifier.fillMaxWidth().testTag("origin-block")) {
+            Text(origin.head, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+            origin.detail?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            card.origin?.url?.let { url ->
+                val open = actions.openUrl ?: { u: String -> runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(u))) }; Unit }
+                TextButton(onClick = { open(url) }, modifier = Modifier.testTag("open-origin"), contentPadding = PaddingValues(0.dp)) {
+                    Text("Abrir a sessão no ${conn.clientName ?: "cliente"}", style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        }
         Text((if (card.important) "★ " else "") + card.question, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
         card.context?.let { Section("Contexto", it) }
         card.blocks?.let { Section("Bloqueia", it) }

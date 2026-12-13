@@ -135,7 +135,7 @@ object Notifier {
                 if (key in seen) continue
                 if (card.urgency == "now") {
                     post(nm, "${c.id}/${card.id}".hashCode(), NotificationCompat.Builder(context, CHANNEL_NOW)
-                        .setContentTitle("${card.ref} · ${c.clientName ?: ""} · agora")
+                        .setContentTitle("${deciqueue.v1.Origins.of(card, c.clientName).head} · agora")
                         .setContentText(card.question)
                         .setStyle(NotificationCompat.BigTextStyle().bigText(card.question))
                         .setPriority(NotificationCompat.PRIORITY_HIGH).setContentIntent(open))

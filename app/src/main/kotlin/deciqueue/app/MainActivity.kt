@@ -318,7 +318,7 @@ fun ListScreen(state: UiState, vm: AppActions, onDeck: (String) -> Unit = {}, on
 private fun CardRow(c: DeskCard, onClick: () -> Unit) {
     Card(Modifier.fillMaxWidth().clickable(onClick = onClick).testTag("row-${c.card.ref}")) {
         Column(Modifier.padding(12.dp)) {
-            Text(listOfNotNull(c.card.ref, c.connection.clientName, urgencyText(c.card.urgency), statusText(c.card.status)).joinToString(" · "),
+            Text(listOfNotNull(c.card.ref, deciqueue.v1.Origins.of(c.card, c.connection.clientName).short, urgencyText(c.card.urgency), statusText(c.card.status)).joinToString(" · "),
                 style = MaterialTheme.typography.labelSmall)
             Text(c.card.question, style = MaterialTheme.typography.bodyLarge)
         }
