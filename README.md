@@ -15,7 +15,8 @@ text or by voice (transcribed by the relay), skip, snooze, star, asking for
 context, decks filtered on the card fields (combinable), links opened in the
 browser (or read once without signing in), an offline outbox, notifications
 while the app is closed, and a Settings page for connections, notifications
-and the microphone. QR and complements come next.
+and the microphone; every card says who asks (the agent, or the project,
+session, task and artifact). QR and complements come next.
 
 Notifications never carry content through a third party. The relay posts a
 body-less wake-up to a [UnifiedPush](https://unifiedpush.org) endpoint (a
