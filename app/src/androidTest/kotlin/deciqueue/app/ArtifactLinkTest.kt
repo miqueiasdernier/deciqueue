@@ -7,6 +7,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -66,8 +67,22 @@ class ArtifactLinkTest {
         ),
     )
 
-    private fun open() = rule.setContent {
-        MaterialTheme { Surface { OpenedCard(card, DetailsActions(openLink = { asked += it.card.id }), leave = { it() }, onClose = {}) } }
+    private fun open(shown: DeskCard = card) = rule.setContent {
+        MaterialTheme { Surface { OpenedCard(shown, DetailsActions(openLink = { asked += it.card.id }), leave = { it() }, onClose = {}) } }
+    }
+
+    /** A reading card as an agent asks it (D-393): kind read, an absolute link, not protected. */
+    private fun reading(url: String) = card.copy(
+        card = Card(
+            id = "k393", ref = "D-393", owner = "joao", question = "Plano de melhorias da avaliação geral", kind = Kinds.READ,
+            status = States.ON_DESK, version = 1, link = CardLink(url = url, readMinutes = 20),
+        ),
+    )
+
+    private fun tapOpen() {
+        rule.onNodeWithTag("open-link").performScrollTo().performClick()
+        rule.waitForIdle()
+        instrumentation.waitForIdleSync()
     }
 
     @Test fun theLinkOpensTheFullArtifactPageInTheBrowser() {
@@ -86,5 +101,29 @@ class ArtifactLinkTest {
         rule.waitForIdle()
         assertEquals(listOf("k1"), asked)
         assertTrue(opened.isEmpty())
+    }
+
+    @Test fun aReadingCardOpensItsAbsoluteLinkInTheBrowser() {
+        val url = "https://openpoet.example.com/app/artifact/2331b3c7"
+        open(reading(url))
+        rule.onNodeWithText("Abrir: documento (~20 min)").assertExists()
+        tapOpen()
+        assertEquals("the browser was asked once", 1, opened.size)
+        assertEquals(url, opened[0].dataString)
+        assertTrue("a browsable intent", opened[0].hasCategory(Intent.CATEGORY_BROWSABLE))
+    }
+
+    // D-393 reached the app with an empty url: the tap must not die in silence
+    // nor send the browser something it cannot open.
+    @Test fun anEmptyLinkIsNotSentToTheBrowser() {
+        open(reading(""))
+        tapOpen()
+        assertTrue("no browser intent", opened.isEmpty())
+    }
+
+    @Test fun aBarePathIsNotSentToTheBrowser() {
+        open(reading("/app/artifact/2331b3c7"))
+        tapOpen()
+        assertTrue("no browser intent", opened.isEmpty())
     }
 }

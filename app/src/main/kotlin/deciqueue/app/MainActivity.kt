@@ -6,7 +6,6 @@ import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
-import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -142,7 +141,7 @@ fun App(vm: AppViewModel) {
     // A one-time URL from open_link opens in the browser at once; errors wait for an OK.
     LaunchedEffect(state.app.notices) {
         state.app.notices.filter { it.ok && it.url != null }.forEach { n ->
-            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(n.url))) }
+            Browser.open(context, n.url)
             vm.dismiss(n.opId)
         }
     }

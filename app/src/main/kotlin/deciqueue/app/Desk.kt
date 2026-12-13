@@ -1,7 +1,5 @@
 package deciqueue.app
 
-import android.content.Intent
-import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.MutableState
 import deciqueue.v1.DeckFilter
@@ -622,7 +620,7 @@ private fun CardDetails(c: DeskCard, actions: DetailsActions, leave: (() -> Unit
             Text(origin.head, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
             origin.detail?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
             card.origin?.url?.let { url ->
-                val open = actions.openUrl ?: { u: String -> runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(u))) }; Unit }
+                val open = actions.openUrl ?: { u: String -> Browser.open(context, u); Unit }
                 TextButton(onClick = { open(url) }, modifier = Modifier.testTag("open-origin"), contentPadding = PaddingValues(0.dp)) {
                     Text("Abrir a sessão no ${conn.clientName ?: "cliente"}", style = MaterialTheme.typography.bodySmall)
                 }
@@ -640,7 +638,7 @@ private fun CardDetails(c: DeskCard, actions: DetailsActions, leave: (() -> Unit
             // The link itself opens in the browser: for an OpenPoet artifact that is the full page,
             // with its frame, its questions and comments, in the browser's own session. A protected
             // link can also be read without signing in, through a one-time read-only URL.
-            val open = actions.openUrl ?: { url: String -> runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }; Unit }
+            val open = actions.openUrl ?: { url: String -> Browser.open(context, url); Unit }
             OutlinedButton(onClick = { open(l.url) }, modifier = Modifier.fillMaxWidth().testTag("open-link")) {
                 Text("Abrir: ${l.label ?: "documento"}" + (l.readMinutes?.let { " (~$it min)" } ?: ""))
             }
