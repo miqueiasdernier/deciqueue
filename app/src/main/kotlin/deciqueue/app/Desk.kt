@@ -54,6 +54,8 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -61,6 +63,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -253,6 +256,7 @@ fun DeskScreen(
             mark = { vm.mark(it) }, requestContext = { c, t, a -> vm.requestContext(c, t, a) },
             transcribe = { c, audio, type, done -> vm.transcribe(c, audio, type, done) },
             backToDesk = if (state.picked != null) ({ vm.pick(null) }) else null,
+            decline = { vm.decline(it) },
         )
         OpenedCard(top, actions, leave, onClose = { details = false; release() }, drafts = drafts)
     }
@@ -529,6 +533,8 @@ interface DeskActions {
     fun openLink(c: DeskCard)
     fun requestContext(c: DeskCard, text: String, fromAudio: Boolean)
     fun transcribe(c: DeskCard, audio: ByteArray, contentType: String, done: (Result<String>) -> Unit)
+    /** Deletes the card without answering (decline): it leaves the queue for good. */
+    fun decline(c: DeskCard) {}
 }
 
 /** What the opened card can do: the desk passes the view model's actions, the UI tests pass recorders. */
@@ -548,6 +554,8 @@ class DetailsActions(
     val transcribe: ((DeskCard, ByteArray, String, (Result<String>) -> Unit) -> Unit)? = null,
     /** Set when the card was picked from the list: a way back to the desk's own order. */
     val backToDesk: (() -> Unit)? = null,
+    /** Deletes the card without answering, after the person confirms (decline). */
+    val decline: (DeskCard) -> Unit = {},
 )
 
 /**
@@ -603,8 +611,11 @@ private fun CardDetails(c: DeskCard, actions: DetailsActions, leave: (() -> Unit
         modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(top = 16.dp, bottom = 16.dp).testTag("details-scroll"),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Text(listOfNotNull(card.ref, card.front, urgencyText(card.urgency), if (card.overdue) "atrasado" else null)
-            .joinToString(" · "), style = MaterialTheme.typography.labelMedium, modifier = Modifier.testTag("card-meta"))
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(listOfNotNull(card.ref, card.front, urgencyText(card.urgency), if (card.overdue) "atrasado" else null)
+                .joinToString(" · "), style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f).testTag("card-meta"))
+            if (conn.supports(Actions.DECLINE)) CardMenu(onDecline = { leave { actions.decline(c) } })
+        }
         // Who asks: the agent or the session, its project, task and artifact; the session opens in the browser.
         val origin = Origins.of(card, conn.clientName)
         Column(Modifier.fillMaxWidth().testTag("origin-block")) {
@@ -663,7 +674,9 @@ private fun CardDetails(c: DeskCard, actions: DetailsActions, leave: (() -> Unit
                 }
             }
         }
-        if (card.kind != Kinds.YES_NO) {
+        // Free text is the default on every card (yes/no and choice included); a strict choice
+        // (custom_answer false) only takes its options. The text goes as text, never as an option.
+        if (card.takesText) {
             VoiceField("answer", transcribe, onSpoken = { t -> leave { actions.answerText(c, t, true) } }) { m ->
                 OutlinedTextField(text, { drafts[answerKey] = it }, m.testTag("answer-text"),
                     label = { Text(if (card.kind == Kinds.OPEN) "Resposta" else "Outra resposta (texto livre)") }, minLines = 2)
@@ -694,6 +707,33 @@ private fun CardDetails(c: DeskCard, actions: DetailsActions, leave: (() -> Unit
             TextButton(onClick = onClose, modifier = Modifier.testTag("close-details")) { Text("Fechar") }
             actions.backToDesk?.let { back -> TextButton(onClick = { onClose(); back() }, modifier = Modifier.testTag("back-to-desk")) { Text("Voltar à mesa") } }
         }
+    }
+}
+
+/**
+ * The card's discreet menu (⋮): "Excluir card" lives here, never among the
+ * answers. Deleting asks first; the card then leaves the queue without an
+ * answer, and its owner is told the person chose not to answer.
+ */
+@Composable
+private fun CardMenu(onDecline: () -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    var confirming by remember { mutableStateOf(false) }
+    Box {
+        IconButton(onClick = { open = true }, modifier = Modifier.size(36.dp).testTag("card-menu")) {
+            Icon(Icons.Default.MoreVert, contentDescription = "Mais opções")
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            DropdownMenuItem(text = { Text("Excluir card") }, onClick = { open = false; confirming = true }, modifier = Modifier.testTag("menu-decline"))
+        }
+    }
+    if (confirming) {
+        AlertDialog(
+            onDismissRequest = { confirming = false },
+            text = { Text("Excluir este card? Ele sai da fila sem resposta.") },
+            dismissButton = { TextButton(onClick = { confirming = false }) { Text("Cancelar") } },
+            confirmButton = { TextButton(onClick = { confirming = false; onDecline() }) { Text("Excluir") } },
+        )
     }
 }
 

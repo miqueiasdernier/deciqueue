@@ -207,6 +207,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app), AppActions {
         if (fromAudio) spoken("Pedido por áudio", c, text)
     }
 
+    override fun decline(c: DeskCard) = act(c, Action(cardId = c.card.id, action = Actions.DECLINE, version = c.card.version))
+
     override fun mark(c: DeskCard) = act(c, Action(cardId = c.card.id, action = Actions.MARK, important = !c.card.important))
 
     override fun openLink(c: DeskCard) = act(c, Action(cardId = c.card.id, action = Actions.OPEN_LINK))
