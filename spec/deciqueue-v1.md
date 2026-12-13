@@ -140,6 +140,14 @@ order; the app shows the cards in this order and never reorders them.
   `urgent`, `quick`, `important` (starred), `waiting` (waiting for context)
   and `skipped`. Any other id is the client's own deck, shown with its
   `label` as sent.
+- What is in each deck comes from the card fields (§4.2), so the app filters
+  the desk itself, at once, and can combine decks: `urgent` = `urgency`
+  `now`, `overdue`, or `due_at` within 24 hours; `quick` = `effort` `quick`;
+  `important` = `important`; `waiting` = status `snoozed` or
+  `awaiting_context`; `skipped` = `skipped`. A client's own deck holds the
+  cards whose `front` equals the deck's `label`. Standard decks combine as
+  "and"; a client's own decks add up among themselves, within that client.
+  The client's `count` is informative: the app counts the cards it has.
 
 ### 4.5 `result`
 
