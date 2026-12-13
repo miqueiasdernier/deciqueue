@@ -78,7 +78,6 @@ class SettingsTest {
         override fun newConnection(relay: String) {}
         override fun retryPush() {}
         override fun pick(c: DeskCard?) {}
-        override fun openDeck(c: AppConnection, deck: String) {}
         override fun presented(c: DeskCard) {}
         override fun answerOption(c: DeskCard, optionId: String) {}
         override fun answerText(c: DeskCard, text: String, fromAudio: Boolean) {}

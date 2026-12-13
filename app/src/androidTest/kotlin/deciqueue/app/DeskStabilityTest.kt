@@ -59,7 +59,6 @@ class DeskStabilityTest {
 
     private val desk = object : DeskActions {
         override fun pick(c: DeskCard?) {}
-        override fun openDeck(c: AppConnection, deck: String) {}
         override fun presented(c: DeskCard) {}
         override fun answerOption(c: DeskCard, optionId: String) { done += "answer ${c.card.id} $optionId" }
         override fun answerText(c: DeskCard, text: String, fromAudio: Boolean) { done += "text ${c.card.id} $text${if (fromAudio) " [audio]" else ""}" }

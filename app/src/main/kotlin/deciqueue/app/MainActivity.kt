@@ -165,6 +165,8 @@ fun AppScreen(
     drafts: MutableMap<String, String> = remember { androidx.compose.runtime.mutableStateMapOf() },
 ) {
     var screen by rememberSaveable { mutableStateOf(Screen.DESK) }
+    // The categories picked on the desk (or from the list), kept across both screens.
+    val filter = rememberSaveable { mutableStateOf(emptyList<String>()) }
     // Notifications that may not arrive: a dot on the gear, the details in Settings.
     val pending = state.connections.any { it.status == ConnectionStatus.ACTIVE } && health.any { it.ok == false && it.id != "background" }
     val noConnections = state.connections.isEmpty()
@@ -200,9 +202,9 @@ fun AppScreen(
             }
             shown == Screen.LIST -> {
                 BackHandler { screen = Screen.DESK }
-                ListScreen(state, actions) { screen = Screen.DESK }
+                ListScreen(state, actions, onDeck = { filter.value = listOf(it); actions.pick(null) }) { screen = Screen.DESK }
             }
-            else -> DeskScreen(state, actions, drafts)
+            else -> DeskScreen(state, actions, drafts, filter)
         }
     }
 }
@@ -286,15 +288,18 @@ fun LinkScreen(c: AppConnection, vm: AppActions) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun ListScreen(state: UiState, vm: AppActions, onPick: () -> Unit) {
+fun ListScreen(state: UiState, vm: AppActions, onDeck: (String) -> Unit = {}, onPick: () -> Unit) {
     Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        state.connections.filter { it.status == ConnectionStatus.ACTIVE && it.supports(Actions.OPEN) }.forEach { c ->
-            val decks = c.queue?.decks.orEmpty().filter { it.flow }
-            if (decks.isNotEmpty()) {
-                Text(c.clientName ?: "", style = MaterialTheme.typography.labelLarge)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    decks.forEach { d ->
-                        OutlinedButton(onClick = { vm.openDeck(c, d.id); onPick() }, modifier = Modifier.testTag("deck-${d.id}")) { Text("${deckLabel(d.id, d.label)} (${d.count})") }
+        // A category opens the desk filtered by it.
+        val picks = deckPicks(state)
+        if (picks.isNotEmpty()) {
+            val now = java.time.Instant.now()
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                picks.forEach { p ->
+                    val alone = deciqueue.v1.DeckFilter(setOf(p))
+                    val n = state.all.count { alone.matches(it.connection.id, it.card, now) }
+                    OutlinedButton(onClick = { onDeck(p.key); onPick() }, modifier = Modifier.testTag("deck-${p.deck.id}")) {
+                        Text("${deckLabel(p.deck.id, p.deck.label)} ($n)")
                     }
                 }
             }

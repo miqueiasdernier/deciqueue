@@ -3,6 +3,10 @@ package deciqueue.app
 import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.BackHandler
+import androidx.compose.runtime.MutableState
+import deciqueue.v1.DeckFilter
+import deciqueue.v1.Decks
+import java.time.Instant
 import android.os.Build
 import android.view.HapticFeedbackConstants
 import androidx.compose.animation.core.Animatable
@@ -17,6 +21,7 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -36,8 +41,6 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -147,19 +150,34 @@ private fun confirmFeedback() = if (Build.VERSION.SDK_INT >= 30) HapticFeedbackC
 
 @OptIn(ExperimentalMaterial3Api::class, androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
-fun DeskScreen(state: UiState, vm: DeskActions, drafts: MutableMap<String, String> = remember { mutableStateMapOf() }) {
+fun DeskScreen(
+    state: UiState,
+    vm: DeskActions,
+    drafts: MutableMap<String, String> = remember { mutableStateMapOf() },
+    filter: MutableState<List<String>> = rememberSaveable { mutableStateOf(emptyList()) },
+) {
+    // The categories the person picked filter the desk on the card fields, at once (§4.4).
+    val picks = remember(state) { deckPicks(state) }
+    val deckFilter = DeckFilter(picks.filter { it.key in filter.value }.toSet())
+    val now = Instant.now()
+    val inFilter = { d: DeskCard -> deckFilter.matches(d.connection.id, d.card, now) }
+    val filterKey = filter.value.sorted().joinToString("|")
     // The card on screen holds: a sync, new cards or a new order never swap it or move the
     // deck while the person reads, types or records. The queue applies when the person acts
-    // on the card (it leaves), closes the opened card, or asks for the news.
+    // on the card (it leaves), closes the opened card, asks for the news, or picks another
+    // category (the hold belongs to one filter).
     var heldKey by rememberSaveable { mutableStateOf<String?>(null) }
     var heldOrder by rememberSaveable { mutableStateOf<List<String>>(emptyList()) }
+    var heldFor by rememberSaveable { mutableStateOf("") }
     val known = remember(state) { (state.all + state.aside + listOfNotNull(state.desk)).associateBy { it.key } }
-    val live = state.desk
-    val liveOrder = remember(state) { state.all.map { it.key } }
-    val top = state.picked?.let { known[it] } ?: heldKey?.let { known[it] } ?: live
-    val order = if (top != null && top.key == heldKey) heldOrder else liveOrder
+    val liveAll = remember(state, filterKey) { state.all.filter(inFilter) }
+    val live = if (state.picked != null) state.desk else state.desk?.takeIf(inFilter) ?: liveAll.firstOrNull()
+    val liveOrder = remember(liveAll) { liveAll.map { it.key } }
+    val held = if (heldFor == filterKey) heldKey?.let { known[it] } else null
+    val top = state.picked?.let { known[it] } ?: held ?: live
+    val order = if (top != null && top.key == heldKey && heldFor == filterKey) heldOrder else liveOrder
     SideEffect {
-        if (top?.key != heldKey) { heldKey = top?.key; heldOrder = liveOrder }
+        if (top?.key != heldKey || heldFor != filterKey) { heldKey = top?.key; heldOrder = liveOrder; heldFor = filterKey }
     }
     val release = { heldKey = null }
     val news = top != null && state.picked == null && (live?.key != top.key || liveOrder != order)
@@ -201,12 +219,15 @@ fun DeskScreen(state: UiState, vm: DeskActions, drafts: MutableMap<String, Strin
 
     Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize()) {
-        DeckChips(state, vm, cards.size, news, onNews = release)
+        DeckChips(state, picks, deckFilter, cards.size, news, onNews = release,
+            // A category picked now wins over a card picked from the list.
+            onFilter = { filter.value = it; if (state.picked != null) vm.pick(null) })
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().padding(top = 4.dp)) {
             val cardHeight = (maxHeight - Strip * STRIPS - 16.dp).coerceIn(190.dp, 300.dp)
             val room = maxHeight
             when {
                 loading -> LoadingCascade(cardHeight)
+                cards.isEmpty() && !deckFilter.isAll -> EmptyFilter { filter.value = emptyList() }
                 cards.isEmpty() -> EmptyDesk()
                 else -> Box(Modifier.fillMaxSize().padding(horizontal = 6.dp)) {
                     // Behind the top card only bands show, and only as many as fit above the bar.
@@ -236,14 +257,28 @@ fun DeskScreen(state: UiState, vm: DeskActions, drafts: MutableMap<String, Strin
     }
 }
 
+/**
+ * The categories to pick: the standard ones once for every client (contract §4.4, those any
+ * client lists as flow decks) and each client's own decks for that client.
+ */
+internal fun deckPicks(state: UiState): List<DeckFilter.Pick> {
+    val connections = state.connections.filter { it.status == ConnectionStatus.ACTIVE }
+    val decks = connections.flatMap { c -> c.queue?.decks.orEmpty().filter { it.flow }.map { c to it } }
+    val standard = Decks.STANDARD.filter { it != Decks.ALL }
+        .mapNotNull { id -> decks.firstOrNull { it.second.id == id }?.let { DeckFilter.Pick(it.second) } }
+    val own = decks.filter { it.second.id !in Decks.STANDARD }.map { (c, d) -> DeckFilter.Pick(d, c.id) }
+    return standard + own
+}
+
 @Composable
-private fun DeckChips(state: UiState, vm: DeskActions, count: Int, news: Boolean, onNews: () -> Unit) {
-    var chosen by rememberSaveable { mutableStateOf("all") }
-    val decks = state.connections
-        .filter { it.status == ConnectionStatus.ACTIVE && it.supports(Actions.OPEN) }
-        .flatMap { c -> c.queue?.decks.orEmpty().filter { it.flow }.map { c to it } }
+private fun DeckChips(
+    state: UiState, picks: List<DeckFilter.Pick>, filter: DeckFilter, count: Int, news: Boolean,
+    onNews: () -> Unit, onFilter: (List<String>) -> Unit,
+) {
+    val total = state.all.size
+    val now = Instant.now()
     Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text("$count na fila", Modifier.padding(end = 8.dp).testTag("queue-count"),
+        Text(if (filter.isAll) "$count na fila" else "$count de $total na fila", Modifier.padding(end = 8.dp).testTag("queue-count"),
             style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
         if (news) {
             // The queue changed behind the card on screen: only a hint, applied when asked.
@@ -251,17 +286,30 @@ private fun DeckChips(state: UiState, vm: DeskActions, count: Int, news: Boolean
                 .semantics { contentDescription = "Há novidades na fila. Toque para atualizar." }.testTag("queue-news"),
                 style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.tertiary)
         }
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            items(decks, key = { (c, d) -> c.id + "/" + d.id }) { (c, d) ->
-                val id = c.id + "/" + d.id
+        // A plain scrolling row: every chip exists (few of them), so each can be reached and read.
+        if (picks.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            FilterChip(selected = filter.isAll, onClick = { onFilter(emptyList()) },
+                label = { Text("Todos $total") }, modifier = Modifier.testTag("deck-all"))
+            picks.forEach { p -> key(p.key) {
+                // The count is what this category alone shows, read from the cards on hand.
+                val alone = DeckFilter(setOf(p))
+                val n = state.all.count { alone.matches(it.connection.id, it.card, now) }
                 FilterChip(
-                    selected = chosen == id || (chosen == "all" && d.id == "all"),
-                    onClick = { chosen = id; vm.openDeck(c, d.id) },
-                    label = { Text("${deckLabel(d.id, d.label)} ${d.count}") },
-                    modifier = Modifier.testTag("deck-${d.id}"),
+                    selected = filter.has(p.key),
+                    onClick = { onFilter(filter.toggle(p).picks.map { it.key }) },
+                    label = { Text("${deckLabel(p.deck.id, p.deck.label)} $n") },
+                    modifier = Modifier.testTag("deck-${p.deck.id}"),
                 )
-            }
+            } }
         }
+    }
+}
+
+@Composable
+private fun EmptyFilter(onAll: () -> Unit) {
+    Column(Modifier.fillMaxSize().testTag("empty-filter"), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+        Text("Nenhum card nesta combinação", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        TextButton(onClick = onAll, modifier = Modifier.testTag("filter-clear")) { Text("Ver todos") }
     }
 }
 
@@ -461,7 +509,6 @@ private fun BarButton(icon: ImageVector, label: String, tag: String, tint: Color
 /** What the desk asks of the app: the view model in the app, a recorder in the UI tests. */
 interface DeskActions {
     fun pick(c: DeskCard?)
-    fun openDeck(c: AppConnection, deck: String)
     fun presented(c: DeskCard)
     fun answerOption(c: DeskCard, optionId: String)
     fun answerText(c: DeskCard, text: String, fromAudio: Boolean)

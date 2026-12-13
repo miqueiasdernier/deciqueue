@@ -156,11 +156,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app), AppActions {
         }
     }
 
-    override fun openDeck(c: AppConnection, deck: String) = io(null) {
-        _state.update { it.copy(picked = null) }
-        engine.act(c.id, Action(action = Actions.OPEN, deck = deck)); null
-    }
-
     override fun presented(c: DeskCard) = io(null) { engine.presented(c.connection.id, c.card); null }
 
     override fun answerOption(c: DeskCard, optionId: String) =
