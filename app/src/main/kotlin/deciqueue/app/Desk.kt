@@ -442,12 +442,14 @@ private fun Band(c: DeskCard) {
 @Composable
 private fun Footer(c: DeskCard) {
     val card = c.card
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+    // A gap always separates the two: a long origin is cut short, never glued
+    // to the kind ("…(Google próprio)escolha").
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(listOfNotNull(c.connection.clientName, card.front).joinToString(" · "),
-            Modifier.weight(1f), style = MaterialTheme.typography.labelMedium,
+            Modifier.weight(1f).testTag("footer-source"), style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Text(kindText(card.kind) + if (card.overdue) " · atrasado" else "",
-            style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(kindText(card.kind) + if (card.overdue) " · atrasado" else "", Modifier.testTag("footer-kind"),
+            style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
     }
 }
 
@@ -489,8 +491,13 @@ internal fun CardCover(c: DeskCard) {
 private fun ActionBar(c: DeskCard, vm: DeskActions, leave: (() -> Unit) -> Unit, skip: () -> Unit, onDetails: () -> Unit) {
     val conn = c.connection
     var snoozing by remember(c.key) { mutableStateOf(false) }
-    // Opaque and in front: the last cards of the cascade slide under it.
-    Row(Modifier.zIndex(1f).fillMaxWidth().background(MaterialTheme.colorScheme.surface).padding(top = 8.dp), horizontalArrangement = Arrangement.SpaceAround) {
+    // Opaque and in front: the last cards of the cascade slide under it. A
+    // block of its own, set apart from the system navigation bar below.
+    Row(
+        Modifier.zIndex(1f).fillMaxWidth().padding(top = 8.dp).clip(RoundedCornerShape(16.dp))
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh).padding(vertical = 6.dp).testTag("action-bar"),
+        horizontalArrangement = Arrangement.SpaceAround,
+    ) {
         // Nothing here answers: the answers are on the card.
         if (conn.supports(Actions.SNOOZE)) Box {
             BarButton(Icons.Default.DateRange, "Adiar", "bar-snooze") { snoozing = true }

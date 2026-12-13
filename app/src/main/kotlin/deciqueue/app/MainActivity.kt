@@ -8,6 +8,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
@@ -86,6 +88,15 @@ class MainActivity : ComponentActivity() {
     @OptIn(ExperimentalComposeUiApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Edge to edge (Android 15 forces it anyway), with the system bars'
+        // icons dark on the light theme and light on the dark one: they
+        // were white on the light app, hardly visible. The 3-button bar gets
+        // the system's contrast scrim; the content keeps clear of both bars
+        // (safeDrawingPadding in AppScreen).
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.auto(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.auto(SystemBars.LIGHT_SCRIM, SystemBars.DARK_SCRIM),
+        )
         setContent {
             val dark = isSystemInDarkTheme()
             // The system's own colors (Android 12+), else the Material defaults.
@@ -121,6 +132,12 @@ class MainActivity : ComponentActivity() {
 }
 
 internal enum class Screen { DESK, LIST, SETTINGS }
+
+/** The 3-button navigation bar's scrims (the same as androidx.activity's defaults). */
+internal object SystemBars {
+    val LIGHT_SCRIM = android.graphics.Color.argb(0xe6, 0xFF, 0xFF, 0xFF)
+    val DARK_SCRIM = android.graphics.Color.argb(0x80, 0x1b, 0x1b, 0x1b)
+}
 
 /** What the screens outside the desk ask of the app: the view model in the app, a recorder in the UI tests. */
 interface AppActions : DeskActions {

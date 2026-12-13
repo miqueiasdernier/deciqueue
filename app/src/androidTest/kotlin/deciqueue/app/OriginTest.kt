@@ -182,7 +182,7 @@ class OriginTest {
 }
 
 /** Does nothing: the test only watches what the screen shows. */
-private object OriginNoop : AppActions {
+internal object OriginNoop : AppActions {
     override fun dismiss(opId: String) {}
     override fun accept(id: String) {}
     override fun remove(id: String, done: String) {}
