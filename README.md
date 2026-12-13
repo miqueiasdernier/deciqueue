@@ -16,7 +16,10 @@ context, decks filtered on the card fields (combinable), links opened in the
 browser (or read once without signing in), an offline outbox, notifications
 while the app is closed, and a Settings page for connections, notifications
 and the microphone; every card says who asks (the agent, or the project,
-session, task and artifact). QR and complements come next.
+session, task and artifact). Free text is an answer on every card unless the
+client declares a strict choice, and a lost card can be deleted without an
+answer (behind the card's menu and a confirmation; its owner is told). QR and
+complements come next.
 
 Notifications never carry content through a third party. The relay posts a
 body-less wake-up to a [UnifiedPush](https://unifiedpush.org) endpoint (a
