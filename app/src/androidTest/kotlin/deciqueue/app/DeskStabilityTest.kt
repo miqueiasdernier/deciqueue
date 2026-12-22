@@ -120,7 +120,7 @@ class DeskStabilityTest {
         rule.onNodeWithTag("bar-details").performClick()
         rule.onNodeWithTag("answer-text", useUnmergedTree = true).performScrollTo().performTextInput("meu rascunho")
         rush()
-        rule.onNodeWithTag("details-card").assertTextContains("Pergunta 1?", substring = true)
+        rule.onNodeWithTag("details-question").assertTextEquals("Pergunta 1?")
         rule.onNodeWithTag("answer-text", useUnmergedTree = true).assertTextContains("meu rascunho", substring = true)
         rule.onNodeWithTag("send-text").performScrollTo().performClick()
         rule.mainClock.advanceTimeBy(1_000)
