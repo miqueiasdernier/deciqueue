@@ -136,8 +136,8 @@ object Notifier {
                 if (card.urgency == "now") {
                     post(nm, "${c.id}/${card.id}".hashCode(), NotificationCompat.Builder(context, CHANNEL_NOW)
                         .setContentTitle("${deciqueue.v1.Origins.of(card, c.clientName).head} · agora")
-                        .setContentText(card.question)
-                        .setStyle(NotificationCompat.BigTextStyle().bigText(card.question))
+                        .setContentText(deciqueue.v1.RichText.plain(card.question))
+                        .setStyle(NotificationCompat.BigTextStyle().bigText(deciqueue.v1.RichText.plain(card.question)))
                         .setPriority(NotificationCompat.PRIORITY_HIGH).setContentIntent(open))
                 } else {
                     fresh++

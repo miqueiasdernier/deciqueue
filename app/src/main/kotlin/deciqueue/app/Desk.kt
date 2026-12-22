@@ -5,6 +5,7 @@ import androidx.compose.runtime.MutableState
 import deciqueue.v1.DeckFilter
 import deciqueue.v1.Decks
 import deciqueue.v1.Origins
+import deciqueue.v1.RichText
 import java.time.Instant
 import android.os.Build
 import android.view.HapticFeedbackConstants
@@ -23,6 +24,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -38,7 +40,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -99,8 +100,10 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -408,7 +411,7 @@ private fun CascadeCard(
             }
             .testTag(if (top) "desk-card" else "strip-${c.card.ref}"),
     ) {
-        if (top) CardCover(c) else Band(c)
+        if (top) CardCover(c) else Band(c, peek = true)
         if (top) {
             Text("PULAR",
                 Modifier.align(Alignment.TopCenter).padding(top = 60.dp)
@@ -424,14 +427,20 @@ private fun CascadeCard(
     }
 }
 
+/**
+ * The colored band. Behind the top card ([peek]) it is all that shows, so it
+ * carries who asks and the question; on a whole card, where both come right
+ * below in full, it carries the card's reference.
+ */
 @Composable
-private fun Band(c: DeskCard) {
+private fun Band(c: DeskCard, peek: Boolean = false) {
     val card = c.card
+    val title = if (peek) Origins.of(card, c.connection.clientName).short + " · " + RichText.plain(card.question) else card.ref
     Row(
             Modifier.fillMaxWidth().height(Strip).background(urgencyColor(card.urgency)).padding(horizontal = 16.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text((if (card.important) "★ " else "") + Origins.of(card, c.connection.clientName).short + " · " + card.question,
+            Text((if (card.important) "★ " else "") + title,
                 Modifier.weight(1f).testTag("band-text"), color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
             Text(urgencyText(card.urgency), Modifier.padding(start = 8.dp), color = Color.White,
@@ -473,12 +482,12 @@ internal fun CardCover(c: DeskCard) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             Spacer(Modifier.height(4.dp))
-            Text(card.question, Modifier.testTag("question"),
+            Text(inlineText(card.question), Modifier.testTag("question"),
                 style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold,
                 maxLines = 3, overflow = TextOverflow.Ellipsis)
             card.context?.let {
                 Spacer(Modifier.height(8.dp))
-                Text(it, Modifier.testTag("cover-summary"), style = MaterialTheme.typography.bodyMedium,
+                Text(summaryText(it), Modifier.testTag("cover-summary"), style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 3, overflow = TextOverflow.Ellipsis)
             }
             Spacer(Modifier.weight(1f))
@@ -581,8 +590,9 @@ internal fun OpenedCard(c: DeskCard, actions: DetailsActions, leave: (() -> Unit
     Box(
         Modifier.fillMaxSize().zIndex(2f)
             .background(Color.Black.copy(alpha = 0.45f))
-            // The dimmed space around the card closes it.
-            .clickable(remember { MutableInteractionSource() }, indication = null, onClick = onClose)
+            // The dimmed space around the card closes it. Touch only: a clickable here, or on the
+            // card, would make the screen reader read the whole card as a single control.
+            .pointerInput(onClose) { detectTapGestures { onClose() } }
             .windowInsetsPadding(WindowInsets.safeDrawing)
             .padding(horizontal = 6.dp, vertical = 8.dp)
             .testTag("opened-card"),
@@ -591,7 +601,7 @@ internal fun OpenedCard(c: DeskCard, actions: DetailsActions, leave: (() -> Unit
         Column(
             Modifier.fillMaxWidth().cardSurface(colors.outlineVariant, cardColor(colors), 12.dp)
                 // Taps on the card stay on the card.
-                .clickable(remember { MutableInteractionSource() }, indication = null) { }
+                .pointerInput(Unit) { detectTapGestures { } }
                 .testTag("details-card"),
         ) {
             Band(c)
@@ -611,42 +621,43 @@ private fun CardDetails(c: DeskCard, actions: DetailsActions, leave: (() -> Unit
     val card = c.card
     val conn = c.connection
     val context = LocalContext.current
+    val openUrl = actions.openUrl ?: { url: String -> Browser.open(context, url); Unit }
     val transcribe: Transcribe? = actions.transcribe?.let { t -> { audio, type, done -> t(c, audio, type, done) } }
     Column(
         modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(top = 16.dp, bottom = 16.dp).testTag("details-scroll"),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
+        val origin = Origins.of(card, conn.clientName)
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(listOfNotNull(card.ref, card.front, urgencyText(card.urgency), if (card.overdue) "atrasado" else null)
+            // The band above already has the reference and the urgency, and the origin below may be the front.
+            Text(listOfNotNull(card.front?.takeIf { it != origin.short }, kindText(card.kind), if (card.overdue) "atrasado" else null)
                 .joinToString(" · "), style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f).testTag("card-meta"))
             if (conn.supports(Actions.DECLINE)) CardMenu(onDecline = { leave { actions.decline(c) } })
         }
         // Who asks: the agent or the session, its project, task and artifact; the session opens in the browser.
-        val origin = Origins.of(card, conn.clientName)
         Column(Modifier.fillMaxWidth().testTag("origin-block")) {
             Text(origin.head, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
             origin.detail?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
             card.origin?.url?.let { url ->
-                val open = actions.openUrl ?: { u: String -> Browser.open(context, u); Unit }
-                TextButton(onClick = { open(url) }, modifier = Modifier.testTag("open-origin"), contentPadding = PaddingValues(0.dp)) {
+                TextButton(onClick = { openUrl(url) }, modifier = Modifier.testTag("open-origin"), contentPadding = PaddingValues(0.dp)) {
                     Text("Abrir a sessão no ${conn.clientName ?: "cliente"}", style = MaterialTheme.typography.bodySmall)
                 }
             }
         }
-        Text((if (card.important) "★ " else "") + card.question, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-        card.context?.let { Section("Contexto", it) }
-        card.blocks?.let { Section("Bloqueia", it) }
-        card.authorizes?.let { Section("A resposta autoriza", it) }
+        Text(inlineText(card.question), Modifier.semantics { heading() }.testTag("details-question"), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        card.context?.let { Section("Contexto") { RichTextView(it, "context", onLink = openUrl) } }
+        card.blocks?.let { Section("Bloqueia") { RichTextView(it, "blocks", onLink = openUrl) } }
+        card.authorizes?.let { Section("A resposta autoriza") { RichTextView(it, "authorizes", onLink = openUrl) } }
         card.contextRequest?.let { r ->
-            Section("Você pediu", r.text)
-            r.reply?.let { Text("Resposta: $it", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.testTag("context-reply")) }
+            // The person's own words: shown as typed.
+            Section("Você pediu") { Text(r.text, style = MaterialTheme.typography.bodyMedium) }
+            r.reply?.let { Section("Resposta") { RichTextView(it, "context-reply", onLink = openUrl) } }
         }
         card.link?.let { l ->
             // The link itself opens in the browser: for an OpenPoet artifact that is the full page,
             // with its frame, its questions and comments, in the browser's own session. A protected
             // link can also be read without signing in, through a one-time read-only URL.
-            val open = actions.openUrl ?: { url: String -> Browser.open(context, url); Unit }
-            OutlinedButton(onClick = { open(l.url) }, modifier = Modifier.fillMaxWidth().testTag("open-link")) {
+            OutlinedButton(onClick = { openUrl(l.url) }, modifier = Modifier.fillMaxWidth().testTag("open-link")) {
                 Text("Abrir: ${l.label ?: "documento"}" + (l.readMinutes?.let { " (~$it min)" } ?: ""))
             }
             if (l.protected && conn.supports(Actions.OPEN_LINK)) {
@@ -662,19 +673,20 @@ private fun CardDetails(c: DeskCard, actions: DetailsActions, leave: (() -> Unit
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(onClick = { leave { actions.answerOption(c, no.id) } }, modifier = Modifier.weight(1f).testTag("option-${no.id}")) {
                     Icon(Icons.Default.Close, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.size(6.dp)); Text(no.label)
+                    Spacer(Modifier.size(6.dp)); Text(inlineText(no.label))
                 }
                 Button(onClick = { leave { actions.answerOption(c, yes.id) } }, modifier = Modifier.weight(1f).testTag("option-${yes.id}")) {
                     Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.size(6.dp)); Text(yes.label)
+                    Spacer(Modifier.size(6.dp)); Text(inlineText(yes.label))
                 }
             }
         } else {
             card.options.forEach { o ->
                 FilledTonalButton(onClick = { leave { actions.answerOption(c, o.id) } }, modifier = Modifier.fillMaxWidth().testTag("option-${o.id}")) {
-                    Column(Modifier.fillMaxWidth()) {
-                        Text(if (o.recommended) "${o.label} · recomendada" else o.label, fontWeight = FontWeight.SemiBold)
-                        o.consequence?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(inlineText(o.label) + AnnotatedString(if (o.recommended) " · recomendada" else ""), fontWeight = FontWeight.SemiBold)
+                        // The whole button is one tap: its links are only text.
+                        o.consequence?.let { RichTextView(it, "consequence-${o.id}", MaterialTheme.typography.bodySmall) }
                     }
                 }
             }
@@ -743,10 +755,10 @@ private fun CardMenu(onDecline: () -> Unit) {
 }
 
 @Composable
-private fun Section(title: String, body: String) {
-    Column {
-        Text(title.uppercase(), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Text(body, style = MaterialTheme.typography.bodyMedium)
+private fun Section(title: String, body: @Composable () -> Unit) {
+    Column(Modifier.padding(top = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(title.uppercase(), Modifier.semantics { heading() }, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        body()
     }
 }
 

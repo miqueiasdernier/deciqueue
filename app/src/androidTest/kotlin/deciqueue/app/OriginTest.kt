@@ -132,10 +132,10 @@ class OriginTest {
         rule.onNodeWithTag("origin", useUnmergedTree = true).assertTextEquals("Bia pergunta")
         assertEquals(0, rule.onAllNodesWithTag("origin-detail", useUnmergedTree = true).fetchSemanticsNodes().size)
         fits("origin")
-        // The band behind names Ana, not a number.
+        // The band behind names Ana, not a number; the whole card's own band has its reference.
         val bands = rule.onAllNodesWithTag("band-text", useUnmergedTree = true).fetchSemanticsNodes()
             .mapNotNull { it.config.getOrNull(SemanticsProperties.Text)?.joinToString() }
-        assertTrue("bands = $bands", "Bia · Pergunta 1?" in bands && "Ana · Pergunta 2?" in bands)
+        assertTrue("bands = $bands", "D-1" in bands && "Ana · Pergunta 2?" in bands)
         noIdOnScreen()
     }
 

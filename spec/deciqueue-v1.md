@@ -134,6 +134,34 @@ A card, new or changed, always complete. The app keeps the highest
   the same `version`: the app takes it.
 - `owner`: a display name (the agent, or the project), never an id.
 
+#### 4.2.1 Text format
+
+The texts are plain text that may use a small subset of markdown. It is
+optional: a client that sends plain text changes nothing, and an app that does
+not draw the marks shows them as typed.
+
+- `context`, `blocks`, `authorizes`, `consequence` and the context `reply` have
+  **lines**. Each line is a paragraph, or a list item when it starts with `- `,
+  `* `, `• ` or a number or letter (`1. `, `2) `, `(3) `, `a) `); the app keeps the
+  numbers as sent. Two or more spaces before a marker nest the item; an
+  indented line without a marker continues the item above. Blank lines only
+  separate.
+- Those fields, `question` and the option `label` may use `**bold**`,
+  `*italic*`, `` `code` `` and `[label](https://…)`; a bare http(s) URL is a link
+  too. In `question`, `label` and `consequence` the links are not tappable.
+- Marks count only around whole words. `_` and `#` never mark anything, so
+  names (`MAX_SIZE`), paths and globs need no escaping, and there is no escape
+  character: put text with a doubtful `*` in a code span. The app may draw
+  `snake_case` and `CONSTANT_CASE` names (with their `=value`) as code.
+- An item may end in a labelled note, an arrow, up to a few words and a colon:
+  `- Which color? → recommended: Blue`. The app sets the note apart.
+- Everything else is shown as the characters sent: HTML, images, headings,
+  tables, other URL schemes, a URL with a `user@` part. A link whose label reads as
+  another site's address shows the real host after it. The app drops control
+  and text-direction override characters.
+- The limits above count the characters sent, marks included. The person's own
+  texts (answers, context requests) are never interpreted.
+
 ### 4.3 `card_gone`
 
 ```json

@@ -336,7 +336,7 @@ private fun CardRow(c: DeskCard, onClick: () -> Unit) {
         Column(Modifier.padding(12.dp)) {
             Text(listOfNotNull(c.card.ref, deciqueue.v1.Origins.of(c.card, c.connection.clientName).short, urgencyText(c.card.urgency), statusText(c.card.status)).joinToString(" · "),
                 style = MaterialTheme.typography.labelSmall)
-            Text(c.card.question, style = MaterialTheme.typography.bodyLarge)
+            Text(inlineText(c.card.question), style = MaterialTheme.typography.bodyLarge)
         }
     }
 }
