@@ -1,7 +1,7 @@
 # Card text format: NOT fully validated
 
 Work in progress. Do not merge into `main` or release before the list under
-"Missing" is done. Remove this file when it is.
+"Missing" is done and the 3 failures there are solved. Remove this file when it is.
 
 ## Passed
 
@@ -16,9 +16,17 @@ Work in progress. Do not merge into `main` or release before the list under
 - DeskStabilityTest: 3 of 4 passed. The fourth looked for the question on the
   whole card, which is no longer a single control for the screen reader; the test
   now looks at the question itself. It compiles, but has not run since.
-- `scripts/ui-matrix.sh`: interrupted before any of the 7 configurations reported
-  a result (CardLayoutTest, SettingsTest, DeckFilterTest, OriginTest, CardMenuTest,
-  SystemBarsTest have not been confirmed with this change).
+- `scripts/ui-matrix.sh`: only the first of 7 configurations finished (360x640,
+  gestures, font 1.3), with 40 of 43 passing and 3 FAILURES, cause not
+  investigated:
+  - SystemBarsTest.theFooterNeverGluesTheOriginToTheKind: the cover's footer has
+    empty bounds (0 dp). Possible regression of this change: check the cover on a
+    small screen with a large font first.
+  - FormattingTest.aTapOnTheCardKeepsItOpenAndOneOutsideClosesIt: the tap outside
+    did not close the card.
+  - FormattingTest.aPlainCardHasSpaceIndentationAndNotes: "context-i3 is glued:
+    -584 dp". Perhaps only the test, reading bounds of text below the fold.
+  The other 6 configurations did not run.
 - Installing the APK over v0.1.0-test.12 and checking that the connections stay.
 - Merge into `main`, then the v0.1.0-test.13 pre-release.
 
