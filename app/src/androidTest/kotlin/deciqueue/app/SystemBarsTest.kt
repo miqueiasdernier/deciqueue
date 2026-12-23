@@ -140,6 +140,7 @@ class SystemBarsTest {
         showDesk("EchoIA login DEV (Google próprio) com um nome bem comprido que não cabe")
         val source = rule.onNodeWithTag("footer-source", useUnmergedTree = true).getBoundsInRoot()
         val kind = rule.onNodeWithTag("footer-kind", useUnmergedTree = true).getBoundsInRoot()
+        assertTrue("[$config] the footer has no room on the cover: $source, $kind", kind.bottom - kind.top >= 12.dp && source.right > source.left)
         val gap = kind.left - source.right
         assertTrue("[$config] origin and kind are glued: gap $gap (origin ends at ${source.right}, kind starts at ${kind.left})", gap >= 8.dp)
         shot("footer")

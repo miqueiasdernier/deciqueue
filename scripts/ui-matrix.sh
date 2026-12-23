@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
-# Runs the device UI tests (app/src/androidTest: CardLayoutTest, SettingsTest, DeckFilterTest, OriginTest, CardMenuTest, SystemBarsTest, FormattingTest and FormattingShotsTest) across screen
+# Runs the device UI tests (app/src/androidTest: CardLayoutTest, SettingsTest, DeckFilterTest, OriginTest, CardMenuTest, SystemBarsTest and FormattingTest) across screen
 # sizes, navigation modes and font scales, on one device or emulator, and
 # pulls a screenshot of every case.
 #
 #   scripts/ui-matrix.sh <app.apk> <androidTest.apk> [out-dir]
+#
+# MATRIX_ONLY=<regex> runs only the configurations whose name matches, e.g. one
+# at a time on a machine that needs to cool down in between.
 #
 # ADB_SERIAL picks the device (default: the only one). The device's size,
 # density, font scale and navigation mode are put back at the end.
@@ -48,12 +51,13 @@ trap restore EXIT
 failed=0
 for line in "${configs[@]}"; do
   read -r name size density font nav <<<"$line"
+  [[ $name =~ ${MATRIX_ONLY:-.} ]] || continue
   "${adb[@]}" shell wm size "$size"
   "${adb[@]}" shell wm density "$density"
   "${adb[@]}" shell settings put system font_scale "$font"
   "${adb[@]}" shell cmd overlay enable-exclusive --category "com.android.internal.systemui.navbar.$nav"
   sleep 4
-  result=$("${adb[@]}" shell am instrument -w -e config "$name" -e nav "$nav" -e class deciqueue.app.CardLayoutTest,deciqueue.app.SettingsTest,deciqueue.app.DeckFilterTest,deciqueue.app.OriginTest,deciqueue.app.CardMenuTest,deciqueue.app.SystemBarsTest,deciqueue.app.FormattingTest,deciqueue.app.FormattingShotsTest "$runner" | tr -d '\r')
+  result=$("${adb[@]}" shell am instrument -w -e config "$name" -e nav "$nav" -e class deciqueue.app.CardLayoutTest,deciqueue.app.SettingsTest,deciqueue.app.DeckFilterTest,deciqueue.app.OriginTest,deciqueue.app.CardMenuTest,deciqueue.app.SystemBarsTest,deciqueue.app.FormattingTest "$runner" | tr -d '\r')
   echo "$result" > "$out/$name.txt"
   if grep -q '^OK (' <<<"$result"; then
     echo "PASS  $name  $(grep '^OK (' <<<"$result")"

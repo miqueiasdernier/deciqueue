@@ -77,12 +77,14 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -229,7 +231,9 @@ fun DeskScreen(
             // A category picked now wins over a card picked from the list.
             onFilter = { filter.value = it; if (state.picked != null) vm.pick(null) })
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().padding(top = 4.dp)) {
-            val cardHeight = (maxHeight - Strip * STRIPS - 16.dp).coerceIn(190.dp, 300.dp)
+            // A large system font needs a taller cover: it takes the room of a strip or two.
+            val least = (190.dp * LocalDensity.current.fontScale).coerceIn(190.dp, 300.dp)
+            val cardHeight = (maxHeight - Strip * STRIPS - 16.dp).coerceIn(least, 300.dp)
             val room = maxHeight
             when {
                 loading -> LoadingCascade(cardHeight)
@@ -472,7 +476,9 @@ internal fun CardCover(c: DeskCard) {
     val card = c.card
     Column(Modifier.fillMaxSize().testTag("card-cover")) {
         Band(c)
-        Column(Modifier.weight(1f).fillMaxWidth().padding(16.dp)) {
+        // The footer takes its height first; a long question or a large font shortens what is above
+        // it (a small screen with font 1.3 used to leave the footer no height at all).
+        Column(Modifier.weight(1f).fillMaxWidth().padding(start = 16.dp, top = 16.dp, end = 16.dp)) {
             // Who asks, before the question: filled by the client from its records (§4.2 origin).
             val origin = Origins.of(card, c.connection.clientName)
             Text(origin.head, Modifier.testTag("origin"), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold,
@@ -486,13 +492,14 @@ internal fun CardCover(c: DeskCard) {
                 style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold,
                 maxLines = 3, overflow = TextOverflow.Ellipsis)
             card.context?.let {
-                Spacer(Modifier.height(8.dp))
-                Text(summaryText(it), Modifier.testTag("cover-summary"), style = MaterialTheme.typography.bodyMedium,
+                val style = MaterialTheme.typography.bodyMedium
+                // Whole lines or nothing: never the top half of one.
+                Text(summaryText(it), Modifier.weight(1f, fill = false).padding(top = 8.dp)
+                    .drawWithContent { if (size.height >= style.lineHeight.toPx() * 0.9f) drawContent() }.testTag("cover-summary"), style = style,
                     color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 3, overflow = TextOverflow.Ellipsis)
             }
-            Spacer(Modifier.weight(1f))
-            Footer(c)
         }
+        Box(Modifier.padding(start = 16.dp, top = 4.dp, end = 16.dp, bottom = 16.dp)) { Footer(c) }
     }
 }
 
@@ -587,12 +594,13 @@ class DetailsActions(
 internal fun OpenedCard(c: DeskCard, actions: DetailsActions, leave: (() -> Unit) -> Unit, onClose: () -> Unit, drafts: MutableMap<String, String> = remember { mutableStateMapOf() }) {
     BackHandler(onBack = onClose)
     val colors = MaterialTheme.colorScheme
+    val close by rememberUpdatedState(onClose)
     Box(
         Modifier.fillMaxSize().zIndex(2f)
             .background(Color.Black.copy(alpha = 0.45f))
             // The dimmed space around the card closes it. Touch only: a clickable here, or on the
             // card, would make the screen reader read the whole card as a single control.
-            .pointerInput(onClose) { detectTapGestures { onClose() } }
+            .pointerInput(Unit) { detectTapGestures { close() } }
             .windowInsetsPadding(WindowInsets.safeDrawing)
             .padding(horizontal = 6.dp, vertical = 8.dp)
             .testTag("opened-card"),

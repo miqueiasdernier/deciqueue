@@ -2,18 +2,21 @@ package deciqueue.app
 
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.size
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.assertTextEquals
-import androidx.compose.ui.test.getBoundsInRoot
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.click
@@ -50,6 +53,8 @@ class FormattingTest {
         rule.waitForIdle()
     }
 
+    // Bounds are read unclipped: on a small screen part of the card is below the fold, where the
+    // clipped ones are empty (0 dp) and compare to nothing.
     private fun raw(tag: String) = rule.onNodeWithTag(tag, useUnmergedTree = true)
     private fun links(tag: String) = raw(tag).fetchSemanticsNode().config.getOrNull(SemanticsProperties.Text).orEmpty()
         .sumOf { t -> t.getLinkAnnotations(0, t.length).count { it.item is LinkAnnotation } }
@@ -57,14 +62,14 @@ class FormattingTest {
     @Test fun aPlainCardHasSpaceIndentationAndNotes() {
         open(FormattingCards.plain)
         val tags = listOf("context-p0", "context-p1", "context-i2", "context-i3", "context-i4", "context-p5")
-        val b = tags.map { raw(it).getBoundsInRoot() }
+        val b = tags.map { raw(it).getUnclippedBoundsInRoot() }
         b.zipWithNext().forEachIndexed { i, (a, next) -> assertTrue("${tags[i + 1]} is glued: ${next.top - a.bottom}", next.top - a.bottom >= 5.dp) }
         // Every line of an item starts at its text, not at the margin.
-        val text = raw("context-i2-text").getBoundsInRoot()
+        val text = raw("context-i2-text").getUnclippedBoundsInRoot()
         assertTrue("no indentation", text.left - b[0].left >= 14.dp)
         val note = raw("context-i2-note")
         note.assertTextEquals("→ recomendado: EMBEDDING_PROVIDER=openrouter")
-        assertTrue("the note is not below the question", note.getBoundsInRoot().top >= text.bottom && note.getBoundsInRoot().left == text.left)
+        assertTrue("the note is not below the question", note.getUnclippedBoundsInRoot().top >= text.bottom && note.getUnclippedBoundsInRoot().left == text.left)
     }
 
     @Test fun aTapOnTheCardKeepsItOpenAndOneOutsideClosesIt() {
@@ -75,9 +80,31 @@ class FormattingTest {
         raw("details-question").performTouchInput { click() }
         rule.waitForIdle()
         assertEquals(0, closed)
-        raw("opened-card").performTouchInput { click(androidx.compose.ui.geometry.Offset(width / 2f, 2f)) }
+        // The margin above the card, measured from the screen: on a small one the card fills the rest.
+        rule.onRoot().performTouchInput { click(androidx.compose.ui.geometry.Offset(width / 2f, 2f)) }
         rule.waitForIdle()
         assertEquals(1, closed)
+    }
+
+    @Test fun aCrampedCoverKeepsItsFooterWhole() {
+        // The smallest cover the desk makes with font 1.3 (190 dp times 1.3), whatever the device.
+        val desk = DeskCard(FormattingCards.state(FormattingCards.plain).connections.single(), FormattingCards.plain)
+        rule.setContent {
+            val density = androidx.compose.ui.platform.LocalDensity.current
+            androidx.compose.runtime.CompositionLocalProvider(
+                androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(density.density, 1.3f)) {
+                MaterialTheme { androidx.compose.foundation.layout.Box(Modifier.size(300.dp, 247.dp).testTag("host")) { CardCover(desk) } }
+            }
+        }
+        rule.waitForIdle()
+        val host = raw("host").getUnclippedBoundsInRoot()
+        for (tag in listOf("footer-source", "footer-kind")) {
+            val b = raw(tag).getUnclippedBoundsInRoot()
+            assertTrue("$tag has no room: $b in $host", b.bottom - b.top >= 16.dp && b.right > b.left && b.bottom <= host.bottom)
+        }
+        val question = raw("question").getUnclippedBoundsInRoot()
+        assertTrue("no line of the question fits: $question", question.bottom - question.top >= 30.dp)
+        assertTrue("the question runs into the footer", question.bottom <= raw("footer-kind").getUnclippedBoundsInRoot().top)
     }
 
     @Test fun theOpenedCardSaysItsTitleOnce() {
