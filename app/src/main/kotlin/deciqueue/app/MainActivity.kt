@@ -147,8 +147,6 @@ interface AppActions : DeskActions {
     fun closeLink()
     fun newConnection(relay: String)
     fun retryPush()
-    /** The same transcription as [transcribe], for a field that belongs to no card. */
-    fun transcribeOn(connectionId: String, audio: ByteArray, contentType: String, done: (Result<String>) -> Unit)
 }
 
 @Composable

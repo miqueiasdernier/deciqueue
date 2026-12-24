@@ -65,8 +65,6 @@ class WritingTest {
         override fun answerText(c: DeskCard, text: String, fromAudio: Boolean) { sent += "answer $text $fromAudio" }
         override fun requestContext(c: DeskCard, text: String, fromAudio: Boolean) { sent += "context $text $fromAudio" }
         override fun transcribe(c: DeskCard, audio: ByteArray, contentType: String, done: (Result<String>) -> Unit) = done(Result.success("quanto custa por mês"))
-        override fun transcribeOn(connectionId: String, audio: ByteArray, contentType: String, done: (Result<String>) -> Unit) =
-            done(Result.success("https, dois pontos, barra, barra, relay ponto example ponto com."))
     }
 
     private val short = Card(id = "s", ref = "D-1", question = "Seguimos?", context = "Resumo curto.", kind = Kinds.OPEN, status = States.ON_DESK, version = 1)
@@ -90,16 +88,19 @@ class WritingTest {
 
     private fun awaitKeyboard() {
         var last = -1; var same = 0
-        val until = System.currentTimeMillis() + 10_000
+        val until = System.currentTimeMillis() + 45_000
         while (System.currentTimeMillis() < until && same < 4) {
             val h = insets().getInsets(WindowInsetsCompat.Type.ime()).bottom
             if (h > 0 && h == last) same++ else same = 0
             last = h
             // The test clock only moves when asked: without this the app never gets to react.
             rule.waitForIdle()
+            // "System UI isn't responding", on an emulator short of CPU, covers the app and takes the focus.
+            device.findObject(By.res("android:id/aerr_wait"))?.click()
             Thread.sleep(200)
         }
-        assertTrue("[$config] the keyboard did not open", last > 0)
+        if (last <= 0) shot("sem-teclado")
+        assertTrue("[$config] the keyboard did not open; on top: ${device.currentPackageName}", last > 0)
         rule.waitForIdle()
     }
 
@@ -191,20 +192,14 @@ class WritingTest {
         assertEquals(listOf("context quanto custa por mês? true"), sent)
     }
 
-    @Test fun theRelayFieldStaysInSightAndTakesASpokenAddress() {
-        instrumentation.uiAutomation.grantRuntimePermission(instrumentation.targetContext.packageName, Manifest.permission.RECORD_AUDIO)
+    @Test fun theRelayFieldStaysInSight() {
         show(short)
         rule.onNodeWithTag("settings").performClick()
         rule.onNodeWithTag("relay", useUnmergedTree = true).performScrollTo().performClick()
         awaitKeyboard()
-        assertInSight("settings-screen", "relay", "mic-relay", "new-connection")
-        rule.onNodeWithTag("mic-relay").performTouchInput { down(center) }
-        now += 2_000
-        rule.waitForIdle()
-        rule.onNodeWithTag("mic-relay").performTouchInput { up() }
-        rule.waitForIdle()
-        rule.onNodeWithTag("relay", useUnmergedTree = true).assertTextContains("https://relay.example.com")
-        assertInSight("settings-screen", "relay", "mic-relay", "new-connection")
+        assertInSight("settings-screen", "relay", "new-connection")
+        rule.onNodeWithTag("relay", useUnmergedTree = true).performTextInput("x")
+        assertInSight("settings-screen", "relay", "new-connection")
         shot("1-relay")
     }
 
@@ -223,7 +218,7 @@ class WritingTest {
         rule.onNodeWithTag("ask-context").performScrollTo().performClick()
         awaitKeyboard()
         fun refuse() {
-            val deny = device.wait(Until.findObject(By.res("com.android.permissioncontroller:id/permission_deny_button")), 10_000)
+            val deny = device.wait(Until.findObject(By.res("com.android.permissioncontroller:id/permission_deny_button")), 45_000)
                 ?: device.findObject(By.res("com.android.permissioncontroller:id/permission_deny_and_dont_ask_again_button"))
             requireNotNull(deny) { "the system did not ask" }
             shot("0-pergunta")
@@ -242,12 +237,12 @@ class WritingTest {
         shot("1-negado")
         // Asked once more and refused for good: Liberar now leads to the app's page in the system settings.
         rule.onNodeWithTag("mic-allow").performClick()
-        val again = device.wait(Until.findObject(By.res("com.android.permissioncontroller:id/permission_deny_and_dont_ask_again_button")), 10_000)
+        val again = device.wait(Until.findObject(By.res("com.android.permissioncontroller:id/permission_deny_and_dont_ask_again_button")), 45_000)
         requireNotNull(again) { "the system did not ask the second time" }.click()
         device.wait(Until.gone(By.pkg("com.android.permissioncontroller")), 5_000)
         rule.waitForIdle()
         rule.onNodeWithTag("mic-allow").performClick()
-        assertTrue("the app's settings did not open", device.wait(Until.hasObject(By.pkg("com.android.settings")), 10_000))
+        assertTrue("the app's settings did not open", device.wait(Until.hasObject(By.pkg("com.android.settings")), 45_000))
         shot("2-ajustes")
         device.pressBack()
         device.wait(Until.gone(By.pkg("com.android.settings")), 5_000)

@@ -174,14 +174,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app), AppActions {
      * Turns a recording into text through the card's relay and calls [done]
      * on the main thread. The recording is not kept anywhere.
      */
-    override fun transcribe(c: DeskCard, audio: ByteArray, contentType: String, done: (Result<String>) -> Unit) =
-        transcribeOn(c.connection.id, audio, contentType, done)
-
-    override fun transcribeOn(connectionId: String, audio: ByteArray, contentType: String, done: (Result<String>) -> Unit) {
+    override fun transcribe(c: DeskCard, audio: ByteArray, contentType: String, done: (Result<String>) -> Unit) {
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
                 try {
-                    Result.success(engine.transcribe(connectionId, audio, contentType))
+                    Result.success(engine.transcribe(c.connection.id, audio, contentType))
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: RelayException) {

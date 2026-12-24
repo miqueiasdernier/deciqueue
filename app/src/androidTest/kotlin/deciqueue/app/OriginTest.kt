@@ -200,5 +200,4 @@ internal object OriginNoop : AppActions {
     override fun openLink(c: DeskCard) {}
     override fun requestContext(c: DeskCard, text: String, fromAudio: Boolean) {}
     override fun transcribe(c: DeskCard, audio: ByteArray, contentType: String, done: (Result<String>) -> Unit) = done(Result.failure(Exception()))
-    override fun transcribeOn(connectionId: String, audio: ByteArray, contentType: String, done: (Result<String>) -> Unit) = done(Result.failure(Exception()))
 }

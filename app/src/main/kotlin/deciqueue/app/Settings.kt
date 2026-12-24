@@ -40,7 +40,6 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import deciqueue.v1.AppConnection
 import deciqueue.v1.ConnectionStatus
-import deciqueue.v1.SpokenText
 
 /**
  * Configurações: everything that is setup rather than deciding. Notifications
@@ -129,11 +128,9 @@ private fun ConnectionsSection(state: UiState, actions: AppActions) {
             }
         }
         Text("Nova conexão", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 8.dp))
-        // The relay of a connection is what transcribes: before the first one there is nowhere to send a recording.
-        val voice = state.connections.firstOrNull { it.status == ConnectionStatus.ACTIVE }?.id
+        // No microphone: an address is not something to dictate, and transcribing may cost the relay's owner.
         TextEntry("relay", "relay", "Relé", relay, { relay = it },
-            transcribe = voice?.let { id -> { audio, type, done -> actions.transcribeOn(id, audio, type, done) } },
-            onSpoken = { relay = SpokenText.address(it) },
+            transcribe = null, onSpoken = {},
             placeholder = "https://relé.exemplo.com", singleLine = true,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
         ) { idle ->
@@ -180,8 +177,8 @@ private fun MicrophoneSection() {
     Column(Modifier.fillMaxWidth().testTag("section-microphone"), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         SectionTitle("Microfone")
         Text(
-            if (granted) "Liberado: segure o microfone de um campo de texto e fale. O texto aparece no campo para você conferir antes de enviar."
-            else "Ainda não liberado. Sem ele, os campos de texto só aceitam o teclado.",
+            if (granted) "Liberado: segure o microfone ao lado do campo de um card e fale. O texto aparece no campo para você conferir antes de enviar."
+            else "Ainda não liberado. Sem ele, os cards só aceitam texto digitado.",
             style = MaterialTheme.typography.bodyMedium, modifier = Modifier.testTag("mic-state"),
         )
         if (!granted) {
