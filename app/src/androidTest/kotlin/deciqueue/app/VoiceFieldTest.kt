@@ -39,7 +39,7 @@ import org.junit.runner.RunWith
 /**
  * The microphone of the free-text fields, with a fake recorder and a clock
  * moved by hand: hold and release transcribes, sliding up locks (then
- * Transcrever or Descartar), sliding aside cancels, a tap is too short. The
+ * Pronto or Descartar), sliding aside cancels, a tap is too short. The
  * transcription goes into the field and is never sent by itself: the person
  * edits it and taps the button, and it goes marked as from audio.
  */
@@ -115,10 +115,10 @@ class VoiceFieldTest {
         assertEquals(1, recorder.stopped)
     }
 
-    @Test fun slidingUpLocksAndTranscreverFillsTheField() {
+    @Test fun slidingUpLocksAndProntoFillsTheField() {
         mic().performTouchInput { down(center); moveBy(Offset(0f, -300f)) }
         rule.waitForIdle()
-        // The mic gives way to Transcrever and Descartar: the finger lifts anywhere.
+        // The mic gives way to Pronto and Descartar: the finger lifts anywhere.
         rule.onRoot().performTouchInput { up() }
         rule.waitForIdle()
         // Locked: the finger is off and it keeps recording.

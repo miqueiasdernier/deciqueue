@@ -186,7 +186,7 @@ private enum class VoiceState { IDLE, HOLDING, LOCKED, TRANSCRIBING }
 
 /**
  * A text field with a microphone beside it, as in messaging apps: hold the
- * mic to record and release to finish; slide up to lock (then Transcrever or
+ * mic to record and release to finish; slide up to lock (then Pronto or
  * Descartar); slide to the side to cancel. While recording, the clock and the
  * wave cover the field; the field itself stays, so the focus and the keyboard
  * stay too and nothing moves under the finger. The recording is transcribed
@@ -385,7 +385,7 @@ fun VoiceField(
                 }
                 Button(onClick = { outcome(gesture.send(clock())) }, modifier = Modifier.weight(1f).testTag("voice-send")) {
                     Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp)); Text("Transcrever")
+                    Spacer(Modifier.width(6.dp)); Text("Pronto")
                 }
             }
         }
