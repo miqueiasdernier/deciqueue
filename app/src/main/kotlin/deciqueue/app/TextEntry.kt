@@ -81,8 +81,8 @@ fun TextEntry(
 
     val keyboardHeight = WindowInsets.ime.getBottom(density)
     // As many lines as fit above the keyboard with the button: around them there is the top of the
-    // app and of the card (about 150 dp), the field's own margins and the button (about 90 dp).
-    val room = with(density) { (LocalView.current.height - keyboardHeight).toDp() } - 240.dp
+    // app and of the card (about 170 dp), and the field's margins, its note and the button (about 120 dp).
+    val room = with(density) { (LocalView.current.height - keyboardHeight).toDp() } - 290.dp
     val lines = (room.value / (24 * density.fontScale)).toInt().coerceIn(2, 5)
     LaunchedEffect(focused, voiceIdle, value, size, keyboardHeight) {
         if (!focused && voiceIdle) return@LaunchedEffect

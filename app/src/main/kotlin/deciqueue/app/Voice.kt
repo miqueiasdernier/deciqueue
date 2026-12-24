@@ -19,6 +19,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -379,13 +380,13 @@ fun VoiceField(
         }
         if (state == VoiceState.LOCKED) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = { outcome(gesture.discard()) }, modifier = Modifier.weight(1f).testTag("voice-discard")) {
+                OutlinedButton(onClick = { outcome(gesture.discard()) }, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp), modifier = Modifier.weight(1f).testTag("voice-discard")) {
                     Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp)); Text("Descartar")
+                    Spacer(Modifier.width(6.dp)); Text("Descartar", maxLines = 1, softWrap = false)
                 }
-                Button(onClick = { outcome(gesture.send(clock())) }, modifier = Modifier.weight(1f).testTag("voice-send")) {
+                Button(onClick = { outcome(gesture.send(clock())) }, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp), modifier = Modifier.weight(1f).testTag("voice-send")) {
                     Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp)); Text("Pronto")
+                    Spacer(Modifier.width(6.dp)); Text("Pronto", maxLines = 1, softWrap = false)
                 }
             }
         }
