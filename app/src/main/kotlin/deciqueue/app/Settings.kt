@@ -1,11 +1,7 @@
 package deciqueue.app
 
 import android.Manifest
-import android.app.Activity
-import android.content.Intent
 import android.content.pm.PackageManager
-import android.net.Uri
-import android.provider.Settings as AndroidSettings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -23,7 +19,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -39,13 +34,13 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
-import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import deciqueue.v1.AppConnection
 import deciqueue.v1.ConnectionStatus
+import deciqueue.v1.SpokenText
 
 /**
  * Configurações: everything that is setup rather than deciding. Notifications
@@ -134,14 +129,20 @@ private fun ConnectionsSection(state: UiState, actions: AppActions) {
             }
         }
         Text("Nova conexão", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 8.dp))
-        OutlinedTextField(relay, { relay = it }, Modifier.fillMaxWidth().testTag("relay"),
-            label = { Text("Relé") }, placeholder = { Text("https://relé.exemplo.com") }, singleLine = true,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false))
+        // The relay of a connection is what transcribes: before the first one there is nowhere to send a recording.
+        val voice = state.connections.firstOrNull { it.status == ConnectionStatus.ACTIVE }?.id
+        TextEntry("relay", "relay", "Relé", relay, { relay = it },
+            transcribe = voice?.let { id -> { audio, type, done -> actions.transcribeOn(id, audio, type, done) } },
+            onSpoken = { relay = SpokenText.address(it) },
+            placeholder = "https://relé.exemplo.com", singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
+        ) { idle ->
+            Button(onClick = { actions.newConnection(relay) }, enabled = idle && relay.isNotBlank() && !state.busy, modifier = Modifier.testTag("new-connection")) {
+                Text("Criar link de conexão")
+            }
+        }
         Text("O relé só guarda mensagens cifradas; ele não consegue ler os cards. As respostas por áudio passam por ele para virar texto.",
             style = MaterialTheme.typography.bodySmall)
-        Button(onClick = { actions.newConnection(relay) }, enabled = relay.isNotBlank() && !state.busy, modifier = Modifier.testTag("new-connection")) {
-            Text("Criar link de conexão")
-        }
     }
     confirm?.let { c ->
         AlertDialog(
@@ -162,7 +163,6 @@ private fun ConnectionsSection(state: UiState, actions: AppActions) {
 @Composable
 private fun MicrophoneSection() {
     val context = LocalContext.current
-    val activity = context as? Activity
     var tick by remember { mutableStateOf(0) }
     var refused by remember { mutableStateOf(false) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -174,21 +174,19 @@ private fun MicrophoneSection() {
     val granted = remember(tick) { ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED }
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
         // Refused for good: the system no longer asks, only its settings can allow it.
-        refused = !ok && activity != null && !ActivityCompat.shouldShowRequestPermissionRationale(activity, Manifest.permission.RECORD_AUDIO)
+        refused = !ok && !canAskForMicrophone(context)
         tick++
     }
     Column(Modifier.fillMaxWidth().testTag("section-microphone"), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         SectionTitle("Microfone")
         Text(
-            if (granted) "Liberado: segure o microfone de um campo de texto para responder por áudio."
-            else "Ainda não liberado. Sem ele, os campos de texto não mostram o microfone.",
+            if (granted) "Liberado: segure o microfone de um campo de texto e fale. O texto aparece no campo para você conferir antes de enviar."
+            else "Ainda não liberado. Sem ele, os campos de texto só aceitam o teclado.",
             style = MaterialTheme.typography.bodyMedium, modifier = Modifier.testTag("mic-state"),
         )
         if (!granted) {
             if (refused) {
-                OutlinedButton(onClick = {
-                    context.startActivity(Intent(AndroidSettings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null)))
-                }, modifier = Modifier.testTag("mic-app-settings")) { Text("Abrir os ajustes do app") }
+                OutlinedButton(onClick = { openAppSettings(context) }, modifier = Modifier.testTag("mic-app-settings")) { Text("Abrir os ajustes do app") }
             } else {
                 Button(onClick = { ask.launch(Manifest.permission.RECORD_AUDIO) }, modifier = Modifier.testTag("mic-permission")) { Text("Liberar o microfone") }
             }

@@ -153,6 +153,10 @@ class DeskStabilityTest {
         rule.onNodeWithTag("mic-answer").performTouchInput { up() }
         rule.mainClock.advanceTimeBy(1_000)
         rule.waitForIdle()
+        assertEquals(emptyList<String>(), done)
+        rule.onNodeWithTag("answer-text", useUnmergedTree = true).assertTextContains("falado")
+        rule.onNodeWithTag("send-text").performScrollTo().performClick()
+        rule.waitForIdle()
         assertEquals(listOf("text 1 falado [audio]"), done)
     }
 }

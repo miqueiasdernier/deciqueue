@@ -87,6 +87,7 @@ class SettingsTest {
         override fun openLink(c: DeskCard) {}
         override fun requestContext(c: DeskCard, text: String, fromAudio: Boolean) {}
         override fun transcribe(c: DeskCard, audio: ByteArray, contentType: String, done: (Result<String>) -> Unit) {}
+        override fun transcribeOn(connectionId: String, audio: ByteArray, contentType: String, done: (Result<String>) -> Unit) {}
     }
 
     private val cards = listOf("1", "2").map { Card(id = it, ref = "D-$it", question = "Pergunta $it?", context = "Resumo $it.", kind = Kinds.CHOICE, status = States.OPEN, urgency = "today", version = 1) }

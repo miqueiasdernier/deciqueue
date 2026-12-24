@@ -293,9 +293,10 @@ redirects.
 
 `POST /v1/mailboxes/{mailbox}/transcribe` with the app token of a paired
 mailbox and the recording as the body (`Content-Type: audio/*`, at most
-1.5 MB) → `200 {"text":"…"}`. The app sends the text it got back as it sends
-typed text, with `from_audio: true` (§5); the message contract does not
-change. A relay without a transcription service answers
+1.5 MB) → `200 {"text":"…"}`. The app puts the text it got back in the
+field, where the person reads and edits it, and sends it when they tap the
+button, as typed text with `from_audio: true` (§5); the message contract does
+not change. `from_audio` means part or all of the text was spoken. A relay without a transcription service answers
 `503 transcription_unavailable`; a failing service gives
 `502 transcription_failed`; `415` for a body that is not audio, `413` for
 one too long, `429 too_many_transcriptions` past 60 an hour per mailbox.

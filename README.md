@@ -11,7 +11,8 @@ relay, encrypted end to end with a key that never leaves the link.
 
 Status: **0.2**. Connection by link, accept or decline, the client's cards in
 the client's order with one card on the desk, answering by option, by free
-text or by voice (transcribed by the relay), skip, snooze, star, asking for
+text or by voice (transcribed by the relay into the field, to be read and
+edited before it is sent), skip, snooze, star, asking for
 context, decks filtered on the card fields (combinable), links opened in the
 browser (or read once without signing in), an offline outbox, notifications
 while the app is closed, and a Settings page for connections, notifications

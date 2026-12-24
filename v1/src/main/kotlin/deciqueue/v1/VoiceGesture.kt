@@ -2,7 +2,7 @@ package deciqueue.v1
 
 /**
  * The microphone button, as in messaging apps: hold to record, release to
- * send; slide up to lock (hands free, then Enviar or Descartar); slide to the
+ * send; slide up to lock (hands free, then Transcrever or Descartar); slide to the
  * side to cancel. Pure state, fed by the screen with finger movement (in
  * pixels, from where the press started) and time (in milliseconds), so the
  * rules are tested without a device.
@@ -20,7 +20,7 @@ class VoiceGesture(
     enum class Phase { IDLE, HOLDING, LOCKED }
 
     sealed interface Outcome {
-        /** Record finished: transcribe and send it. */
+        /** Record finished: transcribe it. */
         data class Send(val millis: Long) : Outcome
         /** Dropped on purpose (slid aside or Descartar). */
         data object Cancelled : Outcome
@@ -61,7 +61,7 @@ class VoiceGesture(
         }
     }
 
-    /** The finger left the screen. While locked, nothing happens: Enviar or Descartar decide. */
+    /** The finger left the screen. While locked, nothing happens: Transcrever or Descartar decide. */
     fun release(now: Long): Outcome? = when (phase) {
         Phase.HOLDING -> finish(if (elapsed(now) < minMillis) Outcome.TooShort else Outcome.Send(elapsed(now)))
         else -> null
@@ -70,7 +70,7 @@ class VoiceGesture(
     /** The screen was taken away (the app went to the background, the card closed): drop it. */
     fun abort(): Outcome? = if (phase == Phase.IDLE) null else finish(Outcome.Cancelled)
 
-    /** Enviar, in the locked bar. */
+    /** Transcrever, in the locked bar. */
     fun send(now: Long): Outcome? = if (phase == Phase.LOCKED) finish(if (elapsed(now) < minMillis) Outcome.TooShort else Outcome.Send(elapsed(now))) else null
 
     /** Descartar, in the locked bar. */

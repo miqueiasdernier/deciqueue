@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs the device UI tests (app/src/androidTest: CardLayoutTest, SettingsTest, DeckFilterTest, OriginTest, CardMenuTest, SystemBarsTest and FormattingTest) across screen
+# Runs the device UI tests (app/src/androidTest: CardLayoutTest, SettingsTest, DeckFilterTest, OriginTest, CardMenuTest, SystemBarsTest, FormattingTest and WritingTest) across screen
 # sizes, navigation modes and font scales, on one device or emulator, and
 # pulls a screenshot of every case.
 #
@@ -57,7 +57,7 @@ for line in "${configs[@]}"; do
   "${adb[@]}" shell settings put system font_scale "$font"
   "${adb[@]}" shell cmd overlay enable-exclusive --category "com.android.internal.systemui.navbar.$nav"
   sleep 4
-  result=$("${adb[@]}" shell am instrument -w -e config "$name" -e nav "$nav" -e class deciqueue.app.CardLayoutTest,deciqueue.app.SettingsTest,deciqueue.app.DeckFilterTest,deciqueue.app.OriginTest,deciqueue.app.CardMenuTest,deciqueue.app.SystemBarsTest,deciqueue.app.FormattingTest "$runner" | tr -d '\r')
+  result=$("${adb[@]}" shell am instrument -w -e config "$name" -e nav "$nav" -e class deciqueue.app.CardLayoutTest,deciqueue.app.SettingsTest,deciqueue.app.DeckFilterTest,deciqueue.app.OriginTest,deciqueue.app.CardMenuTest,deciqueue.app.SystemBarsTest,deciqueue.app.FormattingTest,deciqueue.app.WritingTest "$runner" | tr -d '\r')
   echo "$result" > "$out/$name.txt"
   if grep -q '^OK (' <<<"$result"; then
     echo "PASS  $name  $(grep '^OK (' <<<"$result")"

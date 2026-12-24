@@ -9,12 +9,17 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextClearance
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -33,9 +38,10 @@ import org.junit.runner.RunWith
 
 /**
  * The microphone of the free-text fields, with a fake recorder and a clock
- * moved by hand: hold and release sends, sliding up locks (then Enviar or
- * Descartar), sliding aside cancels, a tap is too short, and a failed
- * transcription sends nothing.
+ * moved by hand: hold and release transcribes, sliding up locks (then
+ * Transcrever or Descartar), sliding aside cancels, a tap is too short. The
+ * transcription goes into the field and is never sent by itself: the person
+ * edits it and taps the button, and it goes marked as from audio.
  */
 @RunWith(AndroidJUnit4::class)
 class VoiceFieldTest {
@@ -52,6 +58,7 @@ class VoiceFieldTest {
     private var recorder = FakeRecorder()
     private val sent = mutableListOf<Triple<String, String, Boolean>>()
     private val heard = mutableListOf<Int>()
+    private var pending: (((Result<String>) -> Unit) -> Unit)? = null
     private var reply: Result<String> = Result.success("pode seguir com a opção dois")
 
     class FakeRecorder(private val loudness: Float = 0.6f) : Recorder {
@@ -79,7 +86,7 @@ class VoiceFieldTest {
                         OpenedCard(card, DetailsActions(
                             answerText = { _, t, audio -> sent += Triple("answer", t, audio) },
                             requestContext = { _, t, audio -> sent += Triple("context", t, audio) },
-                            transcribe = { _, audio, _, done -> heard += audio.size; done(reply) },
+                            transcribe = { _, audio, _, done -> heard += audio.size; pending?.invoke(done) ?: done(reply) },
                         ), leave = { it() }, onClose = {})
                     }
                 }
@@ -89,7 +96,7 @@ class VoiceFieldTest {
 
     private fun mic() = rule.onNodeWithTag("mic-answer").performScrollTo()
 
-    @Test fun holdingRecordsWithClockAndWaveAndReleasingSends() {
+    @Test fun holdingRecordsWithClockAndWaveAndReleasingFillsTheField() {
         mic().performTouchInput { down(center) }
         now += 3_200
         rule.mainClock.advanceTimeBy(300)
@@ -100,14 +107,18 @@ class VoiceFieldTest {
         rule.onNodeWithTag("mic-answer").performTouchInput { up() }
         rule.waitForIdle()
         assertEquals(listOf(4096), heard)
+        assertTrue("nothing is sent before the person reads it", sent.isEmpty())
+        rule.onNodeWithTag("answer-text", useUnmergedTree = true).assertTextContains("pode seguir com a opção dois")
+        rule.onNodeWithTag("voice-hint", useUnmergedTree = true).assertTextEquals("Confira o texto antes de enviar.")
+        rule.onNodeWithTag("send-text").performScrollTo().performClick()
         assertEquals(listOf(Triple("answer", "pode seguir com a opção dois", true)), sent)
         assertEquals(1, recorder.stopped)
     }
 
-    @Test fun slidingUpLocksAndEnviarSends() {
+    @Test fun slidingUpLocksAndTranscreverFillsTheField() {
         mic().performTouchInput { down(center); moveBy(Offset(0f, -300f)) }
         rule.waitForIdle()
-        // The mic gives way to Enviar and Descartar: the finger lifts anywhere.
+        // The mic gives way to Transcrever and Descartar: the finger lifts anywhere.
         rule.onRoot().performTouchInput { up() }
         rule.waitForIdle()
         // Locked: the finger is off and it keeps recording.
@@ -116,6 +127,10 @@ class VoiceFieldTest {
         now += 5_000
         rule.onNodeWithTag("voice-send", useUnmergedTree = true).performClick()
         rule.waitForIdle()
+        assertTrue("nothing is sent before the person reads it", sent.isEmpty())
+        rule.onNodeWithTag("answer-text", useUnmergedTree = true).assertTextContains("pode seguir com a opção dois")
+        rule.onNodeWithTag("voice-hint", useUnmergedTree = true).assertTextEquals("Confira o texto antes de enviar.")
+        rule.onNodeWithTag("send-text").performScrollTo().performClick()
         assertEquals(listOf(Triple("answer", "pode seguir com a opção dois", true)), sent)
     }
 
@@ -178,6 +193,53 @@ class VoiceFieldTest {
         now += 2_000
         rule.onNodeWithTag("mic-context").performTouchInput { up() }
         rule.waitForIdle()
+        assertTrue(sent.isEmpty())
+        rule.onNodeWithTag("context-text", useUnmergedTree = true).assertTextContains("pode seguir com a opção dois")
+        rule.onNodeWithTag("send-context").performScrollTo().performClick()
         assertEquals(listOf(Triple("context", "pode seguir com a opção dois", true)), sent)
+    }
+
+    private fun speak(tag: String) {
+        rule.onNodeWithTag(tag).performScrollTo().performTouchInput { down(center) }
+        now += 2_000
+        rule.onNodeWithTag(tag).performTouchInput { up() }
+        rule.waitForIdle()
+    }
+
+    @Test fun theTranscriptionJoinsWhatIsWrittenAndCanBeEdited() {
+        val field = rule.onNodeWithTag("answer-text", useUnmergedTree = true)
+        field.performScrollTo().performTextInput("Sim, mas")
+        speak("mic-answer")
+        field.assertTextContains("Sim, mas pode seguir com a opção dois")
+        // The cursor is at the end: typing goes on from there.
+        field.performTextInput(" amanhã")
+        rule.onNodeWithTag("send-text").performScrollTo().performClick()
+        assertEquals(listOf(Triple("answer", "Sim, mas pode seguir com a opção dois amanhã", true)), sent)
+    }
+
+    @Test fun clearingTheTranscriptionAndTypingIsNotAudio() {
+        speak("mic-answer")
+        val field = rule.onNodeWithTag("answer-text", useUnmergedTree = true)
+        field.performTextClearance()
+        field.performTextInput("não")
+        rule.onNodeWithTag("send-text").performScrollTo().performClick()
+        assertEquals(listOf(Triple("answer", "não", false)), sent)
+    }
+
+    @Test fun nothingCanBeSentWhileRecordingOrTranscribing() {
+        var finish: ((Result<String>) -> Unit)? = null
+        pending = { finish = it }
+        rule.onNodeWithTag("answer-text", useUnmergedTree = true).performScrollTo().performTextInput("Sim, mas")
+        mic().performTouchInput { down(center) }
+        now += 2_000
+        rule.waitForIdle()
+        rule.onNodeWithTag("send-text").assertIsNotEnabled()
+        rule.onNodeWithTag("mic-answer").performTouchInput { up() }
+        rule.waitForIdle()
+        rule.onNodeWithTag("voice-busy", useUnmergedTree = true).assertExists()
+        rule.onNodeWithTag("send-text").assertIsNotEnabled()
+        rule.runOnUiThread { finish!!(reply) }
+        rule.waitForIdle()
+        rule.onNodeWithTag("send-text").assertIsEnabled()
     }
 }

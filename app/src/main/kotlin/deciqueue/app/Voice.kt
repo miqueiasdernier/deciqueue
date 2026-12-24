@@ -1,16 +1,21 @@
 package deciqueue.app
 
 import android.Manifest
+import android.app.Activity
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.MediaRecorder
+import android.net.Uri
 import android.os.Build
+import android.provider.Settings as AndroidSettings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,20 +23,22 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.Send
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -45,6 +52,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -55,15 +63,22 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.addPathNodes
 import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import deciqueue.v1.VoiceGesture
 import kotlinx.coroutines.delay
 import java.io.File
@@ -141,6 +156,14 @@ val LocalRecorder = staticCompositionLocalOf<(Context) -> Recorder> { { MicRecor
 /** The clock of the recording (milliseconds); the UI tests move it by hand. */
 val LocalVoiceClock = staticCompositionLocalOf<() -> Long> { { android.os.SystemClock.uptimeMillis() } }
 
+/** Whether the system would still show its own permission question; after a lasting refusal only its settings can allow it. */
+internal fun canAskForMicrophone(context: Context) =
+    (context as? Activity)?.let { ActivityCompat.shouldShowRequestPermissionRationale(it, Manifest.permission.RECORD_AUDIO) } ?: true
+
+/** The app's page in the system settings, where a refused permission can be allowed. */
+internal fun openAppSettings(context: Context) =
+    context.startActivity(Intent(AndroidSettings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null)))
+
 /** Turns a recording into text, then calls back on the main thread with the text or the reason it failed. */
 typealias Transcribe = (audio: ByteArray, contentType: String, done: (Result<String>) -> Unit) -> Unit
 
@@ -162,11 +185,13 @@ private const val SILENCE = 0.02f
 private enum class VoiceState { IDLE, HOLDING, LOCKED, TRANSCRIBING }
 
 /**
- * A free-text field with a microphone beside it, as in messaging apps: hold
- * the mic to record and release to send; slide up to lock (then Enviar or
- * Descartar); slide to the side to cancel. While recording, the field gives
- * way to the clock and the wave. The recording is transcribed and handed to
- * [onSpoken], which sends it as it sends typed text, marked as from audio.
+ * A text field with a microphone beside it, as in messaging apps: hold the
+ * mic to record and release to finish; slide up to lock (then Transcrever or
+ * Descartar); slide to the side to cancel. While recording, the clock and the
+ * wave cover the field; the field itself stays, so the focus and the keyboard
+ * stay too and nothing moves under the finger. The recording is transcribed
+ * and handed to [onSpoken], which puts it in the field: nothing is sent until
+ * the person has read it and taps the button.
  *
  * [field] is the text field itself; [tag] names the mic ("mic-$tag") and the
  * recording bar ("voice-$tag") for the tests.
@@ -176,6 +201,8 @@ fun VoiceField(
     tag: String,
     transcribe: Transcribe?,
     onSpoken: (String) -> Unit,
+    /** False while recording or transcribing: what is written is not complete yet. */
+    onIdle: (Boolean) -> Unit = {},
     field: @Composable (Modifier) -> Unit,
 ) {
     val context = LocalContext.current
@@ -194,13 +221,23 @@ fun VoiceField(
     // The loudest moment of the recording: silence is not sent (transcription services invent words for it).
     var peak by remember { mutableStateOf(0f) }
     var recorder by remember { mutableStateOf<Recorder?>(null) }
-    // After a refusal the mic hides; it is offered again the next time the app opens.
+    // After a refusal the field says so and offers the way to allow it; writing goes on as usual.
     var refused by rememberSaveable { mutableStateOf(false) }
     val spoken by rememberUpdatedState(onSpoken)
+    val idle by rememberUpdatedState(onIdle)
+    LaunchedEffect(state) { idle(state == VoiceState.IDLE) }
 
     fun granted() = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
-        if (ok) hint = "Pronto. Segure o microfone para gravar." else refused = true
+        refused = !ok
+        hint = if (ok) "Pronto. Segure o microfone para gravar." else null
+    }
+    // Allowed in the system settings meanwhile.
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(lifecycle) {
+        val observer = LifecycleEventObserver { _, e -> if (e == Lifecycle.Event.ON_RESUME && refused && granted()) refused = false }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
     }
 
     fun outcome(o: VoiceGesture.Outcome?) {
@@ -230,7 +267,7 @@ fun VoiceField(
                     when {
                         result.isFailure -> hint = result.exceptionOrNull()?.message ?: "Não deu para transcrever. Tente de novo ou escreva."
                         text.isEmpty() -> hint = "Não entendi o áudio. Tente de novo ou escreva."
-                        else -> { hint = null; spoken(text) }
+                        else -> { hint = "Confira o texto antes de enviar."; spoken(text) }
                     }
                 }
             }
@@ -255,110 +292,119 @@ fun VoiceField(
     DisposableEffect(Unit) { onDispose { gesture.abort(); recorder?.cancel(); recorder = null } }
 
     val recording = state == VoiceState.HOLDING || state == VoiceState.LOCKED
+    // Where the mic is, to follow the finger on the screen even if the layout moves.
+    val micAt = remember { arrayOfNulls<LayoutCoordinates>(1) }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        if (state == VoiceState.LOCKED) {
-            Row(Modifier.fillMaxWidth().testTag("voice-$tag"), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Clock(elapsed)
-                Wave(levels, Modifier.weight(1f))
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                Box(if (recording) Modifier.alpha(0f).clearAndSetSemantics { } else Modifier) { field(Modifier.fillMaxWidth()) }
+                if (recording) {
+                    // Touches stop here: the field under it is not being edited now.
+                    Column(Modifier.fillMaxWidth().heightIn(min = 64.dp).pointerInput(Unit) { detectTapGestures { } }.testTag("voice-$tag"), verticalArrangement = Arrangement.Center) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Clock(elapsed)
+                            Wave(levels, Modifier.weight(1f))
+                        }
+                        if (state == VoiceState.HOLDING) Text(
+                            "‹ deslize para cancelar · ↑ para travar",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 1f - cancelProgress * 0.8f),
+                            modifier = Modifier.testTag("voice-hint-gesture"),
+                        )
+                    }
+                }
             }
+            if (transcribe != null && state != VoiceState.LOCKED) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    if (state == VoiceState.HOLDING) {
+                        Icon(Icons.Default.Lock, contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.4f + 0.6f * lockProgress),
+                            modifier = Modifier.size(18.dp).testTag("voice-lock-hint"))
+                    }
+                    val busy = state == VoiceState.TRANSCRIBING
+                    Box(
+                        Modifier.size(if (recording) 56.dp else 48.dp).clip(CircleShape)
+                            .background(if (recording) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primaryContainer)
+                            .semantics(mergeDescendants = true) { contentDescription = "Segure para falar em vez de escrever"; role = Role.Button }
+                            .testTag("mic-$tag")
+                            .onGloballyPositioned { micAt[0] = it }
+                            .pointerInput(busy) {
+                                if (busy) return@pointerInput
+                                awaitEachGesture {
+                                    val down = awaitFirstDown()
+                                    down.consume()
+                                    if (!granted()) {
+                                        ask.launch(Manifest.permission.RECORD_AUDIO)
+                                        return@awaitEachGesture
+                                    }
+                                    val r = makeRecorder(context)
+                                    if (!r.start()) {
+                                        hint = "O microfone não abriu. Tente de novo ou escreva."
+                                        return@awaitEachGesture
+                                    }
+                                    recorder = r
+                                    levels.clear()
+                                    peak = 0f
+                                    hint = null
+                                    val from = onScreen(micAt[0], down.position)
+                                    gesture.press(clock())
+                                    state = VoiceState.HOLDING
+                                    while (true) {
+                                        val ev = awaitPointerEvent()
+                                        val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                                        val now = clock()
+                                        if (!ch.pressed) {
+                                            ch.consume()
+                                            outcome(gesture.release(now))
+                                            break
+                                        }
+                                        val d = onScreen(micAt[0], ch.position) - from
+                                        ch.consume()
+                                        val o = gesture.move(d.x, d.y, now)
+                                        lockProgress = gesture.lockProgress
+                                        cancelProgress = gesture.cancelProgress
+                                        if (o != null) { outcome(o); break }
+                                        if (gesture.phase == VoiceGesture.Phase.LOCKED) { state = VoiceState.LOCKED; break }
+                                    }
+                                }
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (busy) Text("…", color = MaterialTheme.colorScheme.onPrimaryContainer)
+                        else Icon(MicIcon, contentDescription = null,
+                            tint = if (recording) MaterialTheme.colorScheme.onError else MaterialTheme.colorScheme.onPrimaryContainer)
+                    }
+                }
+            }
+        }
+        if (state == VoiceState.LOCKED) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(onClick = { outcome(gesture.discard()) }, modifier = Modifier.weight(1f).testTag("voice-discard")) {
                     Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp)); Text("Descartar")
                 }
                 Button(onClick = { outcome(gesture.send(clock())) }, modifier = Modifier.weight(1f).testTag("voice-send")) {
-                    @Suppress("DEPRECATION") Icon(Icons.Default.Send, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp)); Text("Enviar")
-                }
-            }
-        } else {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Box(Modifier.weight(1f)) {
-                    if (state == VoiceState.HOLDING) {
-                        Column(Modifier.fillMaxWidth().height(64.dp).testTag("voice-$tag"), verticalArrangement = Arrangement.Center) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Clock(elapsed)
-                                Wave(levels, Modifier.weight(1f))
-                            }
-                            Text(
-                                "‹ deslize para cancelar · ↑ para travar",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 1f - cancelProgress * 0.8f),
-                                modifier = Modifier.testTag("voice-hint-gesture"),
-                            )
-                        }
-                    } else {
-                        field(Modifier.fillMaxWidth())
-                    }
-                }
-                if (transcribe != null && !refused) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        if (state == VoiceState.HOLDING) {
-                            Icon(Icons.Default.Lock, contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.4f + 0.6f * lockProgress),
-                                modifier = Modifier.size(18.dp).testTag("voice-lock-hint"))
-                        }
-                        val busy = state == VoiceState.TRANSCRIBING
-                        Box(
-                            Modifier.size(if (recording) 56.dp else 48.dp).clip(CircleShape)
-                                .background(if (recording) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primaryContainer)
-                                .semantics(mergeDescendants = true) { contentDescription = "Segure para responder por áudio"; role = Role.Button }
-                                .testTag("mic-$tag")
-                                .pointerInput(busy) {
-                                    if (busy) return@pointerInput
-                                    awaitEachGesture {
-                                        val down = awaitFirstDown()
-                                        down.consume()
-                                        if (!granted()) {
-                                            ask.launch(Manifest.permission.RECORD_AUDIO)
-                                            return@awaitEachGesture
-                                        }
-                                        val r = makeRecorder(context)
-                                        if (!r.start()) {
-                                            hint = "O microfone não abriu. Tente de novo ou escreva."
-                                            return@awaitEachGesture
-                                        }
-                                        recorder = r
-                                        levels.clear()
-                                        peak = 0f
-                                        hint = null
-                                        gesture.press(clock())
-                                        state = VoiceState.HOLDING
-                                        while (true) {
-                                            val ev = awaitPointerEvent()
-                                            val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
-                                            val now = clock()
-                                            if (!ch.pressed) {
-                                                ch.consume()
-                                                outcome(gesture.release(now))
-                                                break
-                                            }
-                                            val d = ch.position - down.position
-                                            ch.consume()
-                                            val o = gesture.move(d.x, d.y, now)
-                                            lockProgress = gesture.lockProgress
-                                            cancelProgress = gesture.cancelProgress
-                                            if (o != null) { outcome(o); break }
-                                            if (gesture.phase == VoiceGesture.Phase.LOCKED) { state = VoiceState.LOCKED; break }
-                                        }
-                                    }
-                                },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            if (busy) Text("…", color = MaterialTheme.colorScheme.onPrimaryContainer)
-                            else Icon(MicIcon, contentDescription = null,
-                                tint = if (recording) MaterialTheme.colorScheme.onError else MaterialTheme.colorScheme.onPrimaryContainer)
-                        }
-                    }
+                    Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp)); Text("Transcrever")
                 }
             }
         }
         if (state == VoiceState.TRANSCRIBING) {
             Text("Transcrevendo o áudio…", style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("voice-busy"))
         }
+        if (refused) {
+            Row(Modifier.fillMaxWidth().testTag("mic-refused"), verticalAlignment = Alignment.CenterVertically) {
+                Text("O microfone não está liberado para o DeciQueue. Você pode escrever, ou liberar para falar.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+                TextButton(onClick = { if (canAskForMicrophone(context)) ask.launch(Manifest.permission.RECORD_AUDIO) else openAppSettings(context) },
+                    modifier = Modifier.testTag("mic-allow")) { Text("Liberar") }
+            }
+        }
         hint?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.testTag("voice-hint")) }
     }
 }
+
+private fun onScreen(at: LayoutCoordinates?, p: Offset) = if (at?.isAttached == true) at.localToRoot(p) else p
 
 @Composable
 private fun Clock(millis: Long) {

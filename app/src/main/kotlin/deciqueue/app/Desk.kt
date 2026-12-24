@@ -65,7 +65,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -115,6 +114,7 @@ import deciqueue.v1.AppConnection
 import deciqueue.v1.Actions
 import deciqueue.v1.ConnectionStatus
 import deciqueue.v1.Kinds
+import deciqueue.v1.SpokenText
 import deciqueue.v1.States
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -624,7 +624,6 @@ private fun CardDetails(c: DeskCard, actions: DetailsActions, leave: (() -> Unit
     // Drafts live outside the card: closing it, or the queue moving, never loses what was typed.
     val answerKey = c.key + "#answer"
     val contextKey = c.key + "#context"
-    val text = drafts[answerKey].orEmpty()
     var asking by remember(c.key) { mutableStateOf(false) }
     val card = c.card
     val conn = c.connection
@@ -702,11 +701,8 @@ private fun CardDetails(c: DeskCard, actions: DetailsActions, leave: (() -> Unit
         // Free text is the default on every card (yes/no and choice included); a strict choice
         // (custom_answer false) only takes its options. The text goes as text, never as an option.
         if (card.takesText) {
-            VoiceField("answer", transcribe, onSpoken = { t -> leave { actions.answerText(c, t, true) } }) { m ->
-                OutlinedTextField(text, { drafts[answerKey] = it }, m.testTag("answer-text"),
-                    label = { Text(if (card.kind == Kinds.OPEN) "Resposta" else "Outra resposta (texto livre)") }, minLines = 2)
-            }
-            Button(onClick = { val t = text; drafts.remove(answerKey); leave { actions.answerText(c, t, false) } }, enabled = text.isNotBlank(), modifier = Modifier.testTag("send-text")) { Text("Enviar texto") }
+            DraftEntry("answer", "answer-text", if (card.kind == Kinds.OPEN) "Resposta" else "Outra resposta (texto livre)", drafts, answerKey, transcribe,
+                sendTag = "send-text", sendLabel = "Enviar texto") { t, audio -> leave { actions.answerText(c, t, audio) } }
         }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (conn.supports(Actions.SKIP)) OutlinedButton(onClick = { leave { actions.skip(c) } }, modifier = Modifier.testTag("skip")) { Text("Pular") }
@@ -723,15 +719,40 @@ private fun CardDetails(c: DeskCard, actions: DetailsActions, leave: (() -> Unit
             }
         }
         if (asking) {
-            VoiceField("context", transcribe, onSpoken = { q -> leave { actions.requestContext(c, q, true) } }) { m ->
-                OutlinedTextField(drafts[contextKey].orEmpty(), { drafts[contextKey] = it }, m.testTag("context-text"), label = { Text("O que falta para decidir?") }, minLines = 2)
-            }
-            Button(onClick = { val q = drafts[contextKey].orEmpty(); drafts.remove(contextKey); leave { actions.requestContext(c, q, false) } }, enabled = drafts[contextKey].orEmpty().isNotBlank(), modifier = Modifier.testTag("send-context")) { Text("Pedir") }
+            // Tapping "Pedir contexto" means writing: the field comes with the focus and the keyboard.
+            DraftEntry("context", "context-text", "O que falta para decidir?", drafts, contextKey, transcribe,
+                sendTag = "send-context", sendLabel = "Pedir", startFocused = true) { q, audio -> leave { actions.requestContext(c, q, audio) } }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             TextButton(onClick = onClose, modifier = Modifier.testTag("close-details")) { Text("Fechar") }
             actions.backToDesk?.let { back -> TextButton(onClick = { onClose(); back() }, modifier = Modifier.testTag("back-to-desk")) { Text("Voltar à mesa") } }
         }
+    }
+}
+
+/**
+ * A text of the card kept in [drafts] until it is sent. A transcription joins
+ * what is written and can be edited; the text then goes marked as from audio,
+ * unless the field was emptied in between.
+ */
+@Composable
+private fun DraftEntry(
+    tag: String, fieldTag: String, label: String, drafts: MutableMap<String, String>, key: String, transcribe: Transcribe?,
+    sendTag: String, sendLabel: String, startFocused: Boolean = false, onSend: (text: String, fromAudio: Boolean) -> Unit,
+) {
+    val audioKey = "$key#audio"
+    val text = drafts[key].orEmpty()
+    TextEntry(tag, fieldTag, label, text,
+        onValue = { drafts[key] = it; if (it.isBlank()) drafts.remove(audioKey) },
+        transcribe = transcribe,
+        onSpoken = { drafts[key] = SpokenText.append(drafts[key].orEmpty(), it); drafts[audioKey] = "1" },
+        startFocused = startFocused,
+    ) { idle ->
+        Button(onClick = {
+            val audio = drafts.remove(audioKey) != null
+            drafts.remove(key)
+            onSend(text, audio)
+        }, enabled = idle && text.isNotBlank(), modifier = Modifier.testTag(sendTag)) { Text(sendLabel) }
     }
 }
 
