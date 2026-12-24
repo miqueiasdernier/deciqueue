@@ -26,6 +26,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
@@ -79,6 +80,10 @@ fun TextEntry(
     if (startFocused) LaunchedEffect(Unit) { focus.requestFocus(); keyboard?.show() }
 
     val keyboardHeight = WindowInsets.ime.getBottom(density)
+    // As many lines as fit above the keyboard with the button: around them there is the top of the
+    // app and of the card (about 150 dp), the field's own margins and the button (about 90 dp).
+    val room = with(density) { (LocalView.current.height - keyboardHeight).toDp() } - 240.dp
+    val lines = (room.value / (24 * density.fontScale)).toInt().coerceIn(2, 5)
     LaunchedEffect(focused, voiceIdle, value, size, keyboardHeight) {
         if (!focused && voiceIdle) return@LaunchedEffect
         // The layout with the new size or keyboard comes first.
@@ -98,8 +103,8 @@ fun TextEntry(
                     m.focusRequester(focus).testTag(fieldTag),
                     label = { Text(label) }, placeholder = placeholder?.let { { Text(it) } },
                     singleLine = singleLine, minLines = if (singleLine) 1 else 2,
-                    // Past this the field scrolls inside: it has to fit above the keyboard.
-                    maxLines = if (singleLine) 1 else if (density.fontScale > 1.5f) 3 else 5,
+                    // Past this the field scrolls inside.
+                    maxLines = if (singleLine) 1 else lines,
                     keyboardOptions = keyboardOptions,
                 )
             }

@@ -173,7 +173,10 @@ class WritingTest {
         rule.waitForIdle()
         assertTrue(sent.isEmpty())
         rule.onNodeWithTag("context-text", useUnmergedTree = true).assertIsFocused().assertTextContains("quanto custa por mês")
-        assertInSight("details-scroll", "context-text", "mic-context", "send-context")
+        // On a small screen with large letters the note under the field may leave no room for the button; the field wins.
+        val height = rule.activity.window.decorView.height - insets().getInsets(WindowInsetsCompat.Type.ime()).bottom
+        val roomy = height / rule.density.density > 350
+        assertInSight("details-scroll", "context-text", "mic-context", *(if (roomy) arrayOf("send-context") else emptyArray()))
         shot("2-transcrito")
         rule.onNodeWithTag("context-text", useUnmergedTree = true).performTextInput("?")
         // Locked, its two buttons are in sight too.
@@ -183,7 +186,7 @@ class WritingTest {
         shot("3-travado")
         rule.onRoot().performTouchInput { up() }
         rule.onNodeWithTag("voice-discard", useUnmergedTree = true).performClick()
-        rule.onNodeWithTag("send-context").performClick()
+        rule.onNodeWithTag("send-context").performScrollTo().performClick()
         rule.waitForIdle()
         assertEquals(listOf("context quanto custa por mês? true"), sent)
     }
