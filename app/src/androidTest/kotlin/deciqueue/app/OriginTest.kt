@@ -130,7 +130,6 @@ class OriginTest {
     @Test fun anAgentSaysItAsks() {
         show(maura, iara)
         rule.onNodeWithTag("origin", useUnmergedTree = true).assertTextEquals("Bia pergunta")
-        assertEquals(0, rule.onAllNodesWithTag("origin-detail", useUnmergedTree = true).fetchSemanticsNodes().size)
         fits("origin")
         // The band behind names Ana, not a number; the whole card's own band has its reference.
         val bands = rule.onAllNodesWithTag("band-text", useUnmergedTree = true).fetchSemanticsNodes()
@@ -142,12 +141,12 @@ class OriginTest {
     @Test fun anAgentOnASessionShowsTheProjectAndTheTaskAndOpensTheSession() {
         show(iara)
         rule.onNodeWithTag("origin", useUnmergedTree = true).assertTextEquals("Ana pergunta")
-        rule.onNodeWithTag("origin-detail", useUnmergedTree = true).assertTextEquals("Loja · Task: Login DEV com Google próprio")
-        fits("origin"); fits("origin-detail")
+        fits("origin")
         rule.onNodeWithTag("bar-details").performClick()
+        rule.onNodeWithTag("origin-detail", useUnmergedTree = true).assertTextEquals("Loja · Task: Login DEV com Google próprio")
         rule.onNodeWithTag("origin-block", useUnmergedTree = true).performScrollTo()
         // The cover and the opened card both say it.
-        assertTrue(rule.onAllNodesWithText("Ana pergunta", useUnmergedTree = true).fetchSemanticsNodes().size >= 2)
+        assertTrue(rule.onAllNodesWithText("Ana pergunta", substring = true, useUnmergedTree = true).fetchSemanticsNodes().size >= 2)
         rule.onNodeWithTag("open-origin").performScrollTo().performClick()
         rule.waitForIdle()
         assertEquals(listOf("https://openpoet.example.com/app/session/$sessionId"), opened.map { it.dataString })
@@ -157,8 +156,9 @@ class OriginTest {
     @Test fun aSessionQuestionShowsTheProjectTheSessionAndTheArtifact() {
         show(artifact)
         rule.onNodeWithTag("origin", useUnmergedTree = true).assertTextEquals("Site")
+        fits("origin")
+        rule.onNodeWithTag("bar-details").performClick()
         rule.onNodeWithTag("origin-detail", useUnmergedTree = true).assertTextEquals("Sessão de 12/12, 15:36 · Artifact «Plano de publicação»")
-        fits("origin"); fits("origin-detail")
         noIdOnScreen()
     }
 
@@ -166,7 +166,8 @@ class OriginTest {
         show(old)
         rule.onNodeWithTag("origin", useUnmergedTree = true).assertTextEquals("De: Assunto 4")
         rule.onNodeWithTag("bar-details").performClick()
-        rule.onNodeWithTag("origin-block", useUnmergedTree = true).performScrollTo().assertIsDisplayed()
+        rule.onNodeWithTag("card-meta", useUnmergedTree = true).assertTextEquals("De: Assunto 4 · sim ou não")
+        assertEquals(0, rule.onAllNodesWithTag("origin-block", useUnmergedTree = true).fetchSemanticsNodes().size)
         assertEquals(0, rule.onAllNodesWithTag("open-origin").fetchSemanticsNodes().size)
         noIdOnScreen()
     }

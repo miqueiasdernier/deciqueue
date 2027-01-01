@@ -5,7 +5,8 @@ package deciqueue.v1
  * who asks ("Ana pergunta", or the project), a second with the rest
  * (project, task or session, artifact, the client's own line), and a short
  * name for narrow places. A card without `origin` falls back to its front,
- * then to its owner, then to the client's name; never to an id.
+ * then to its owner, then to the client's name; never to an id. The task and
+ * the artifact are left out when the question already names them.
  */
 data class OriginLines(val head: String, val detail: String?, val short: String)
 
@@ -15,35 +16,47 @@ object Origins {
     /** Whether [text] looks like an id (a UUID, a hex key) rather than a name. */
     fun looksLikeId(text: String) = idLike.containsMatchIn(text.trim())
 
-    private fun clean(text: String?) = text?.trim()?.takeIf { it.isNotEmpty() && !looksLikeId(it) }
+    /** A name the title already says is not said again. */
+    private fun unsaid(text: String?, question: String) = name(text)?.takeIf {
+        // As words of their own: "API" is not in "capital".
+        !Regex("(?<![\\p{L}\\p{N}])" + Regex.escape(it) + "(?![\\p{L}\\p{N}])", RegexOption.IGNORE_CASE).containsMatchIn(question)
+    }
+
+    /** The subject of a card, or null: blank, an id, or the question itself. */
+    fun front(card: Card) = name(card.front)?.takeIf { it != RichText.plain(card.question) }
+
+    /** A name worth showing, or null: blank, or an id. */
+    fun name(text: String?) = text?.trim()?.takeIf { it.isNotEmpty() && !looksLikeId(it) }
 
     fun of(card: Card, clientName: String?): OriginLines {
-        val client = clean(clientName) ?: "Cliente"
+        val client = name(clientName) ?: "Cliente"
         val o = card.origin ?: return fallback(card, client)
-        val agent = clean(o.agent)
-        val project = clean(o.project)
-        val session = clean(o.session)
-        val task = clean(o.task)?.let { "Task: $it" }
-        val artifact = clean(o.artifact)?.let { "Artifact «$it»" }
-        val label = clean(o.label)
+        val agent = name(o.agent)
+        val project = name(o.project)
+        val session = name(o.session)
+        val question = RichText.plain(card.question)
+        val task = unsaid(o.task, question)?.let { "Task: $it" }
+        val artifact = unsaid(o.artifact, question)?.let { "Artifact «$it»" }
+        val label = unsaid(o.label, question)
+        val named = unsaid(session, question)
+        val sender = project ?: session?.takeIf { it != question }
         return when {
             agent != null -> OriginLines(
                 head = "$agent pergunta",
-                detail = join(project, task ?: session, artifact, label),
+                detail = join(project, task ?: named, artifact, label),
                 short = agent,
             )
             o.kind == "person" -> OriginLines("Você", join(project, artifact, label), project ?: "Você")
-            project != null || session != null -> {
-                val head = project ?: session!!
-                OriginLines(head, join(session.takeIf { it != head }, task, artifact, label), head)
+            sender != null -> {
+                OriginLines(sender, join(named.takeIf { it != sender }, task, artifact, label), sender)
             }
             else -> fallback(card, client).let { f -> f.copy(detail = join(task, artifact, label) ?: f.detail) }
         }
     }
 
     private fun fallback(card: Card, client: String): OriginLines {
-        val front = clean(card.front)
-        val owner = clean(card.owner)
+        val front = front(card)
+        val owner = name(card.owner)
         return when {
             front != null -> OriginLines("De: $front", null, front)
             owner != null -> OriginLines("$owner pergunta", null, owner)

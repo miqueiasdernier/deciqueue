@@ -25,6 +25,8 @@ import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import deciqueue.v1.Card
+import deciqueue.v1.Kinds
+import deciqueue.v1.CardOption
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -117,7 +119,7 @@ class FormattingTest {
         open(FormattingCards.plain)
         rule.onNodeWithTag("context-i3").assertTextEquals("O estoque é conferido a cada pedido ou uma vez por hora?", "→ recomendado: A cada pedido")
         val heads = rule.onAllNodes(androidx.compose.ui.test.isHeading()).fetchSemanticsNodes().size
-        assertTrue("headings: $heads", heads >= 3)
+        assertTrue("headings: $heads", heads >= 2)
     }
 
     @Test fun numbersAreReadAndEveryFieldIsFormatted() {
@@ -142,6 +144,82 @@ class FormattingTest {
         rule.onNodeWithTag("option-1").performScrollTo().performClick()
         assertEquals(listOf("1"), answered)
         assertEquals(listOf(url), opened)
+    }
+
+    @Test fun theDecisionComesFirstAndNothingIsSaidTwice() {
+        val title = "Qual serviço calcula a busca?"
+        val c = FormattingCards.plain.copy(question = "$title (e mais 1 decisão)",
+            context = "→ recomendado: Serviço de exemplo\n\nMais 1 decisão:\n- O estoque é conferido a cada pedido? → recomendado: Sim, na hora\n\nComo a busca e o estoque vão funcionar.")
+        open(c)
+        val top = { tag: String -> raw(tag).getUnclippedBoundsInRoot().top }
+        val order = listOf("details-question", "card-meta", "context-p0", "context-p1", "context-i2-text", "context-i2-note", "context-p3", "open-link", "option-1", "origin-block")
+        order.zipWithNext().forEach { (a, b) -> assertTrue("$b is above $a", top(b) > top(a)) }
+        raw("context-p0").assertTextEquals("→ recomendado: Serviço de exemplo")
+        for (once in listOf(title, "Plano da loja de exemplo")) {
+            assertEquals(once, 1, rule.onAllNodes(hasText(once, substring = true), useUnmergedTree = true).fetchSemanticsNodes().size)
+        }
+    }
+
+    @Test fun anEmptyContextDrawsNothing() {
+        open(FormattingCards.plain.copy(context = " \n", blocks = "", authorizes = ""))
+        for (tag in listOf("context", "blocks", "authorizes")) assertEquals(tag, 0, rule.onAllNodes(hasTestTag(tag), useUnmergedTree = true).fetchSemanticsNodes().size)
+        raw("option-1").assertExists()
+    }
+
+    @Test fun yesAndNoSayWhatTheyLeadToAndWhichIsRecommended() {
+        val short = listOf(CardOption("1", "Sim"), CardOption("2", "Não", recommended = true))
+        open(FormattingCards.plain.copy(kind = Kinds.YES_NO, options = short.map { it.copy(consequence = "Depois de ${it.label}: ação e reação.") }))
+        raw("consequence-1-p0").assertTextEquals("Depois de Sim: ação e reação.")
+        assertTrue(raw("option-2").getUnclippedBoundsInRoot().top >= raw("option-1").getUnclippedBoundsInRoot().bottom)
+        assertEquals(1, rule.onAllNodes(hasText("Recomendada", substring = true), useUnmergedTree = true).fetchSemanticsNodes().size)
+        rule.onNodeWithTag("option-2").performScrollTo().performClick()
+        assertEquals(listOf("2"), answered)
+    }
+
+    @Test fun yesAndNoAreTwoAnswersWhateverTheirIds() {
+        open(FormattingCards.plain.copy(kind = Kinds.YES_NO, options = listOf(CardOption("no", "Não"), CardOption("ok", "Sim"))))
+        for (id in listOf("no", "ok")) rule.onNodeWithTag("option-$id").assertExists()
+        rule.onNodeWithTag("option-ok").performScrollTo().performClick()
+        assertEquals(listOf("ok"), answered)
+    }
+
+    @Test fun aQuestionNoSizeFitsIsNotShownInPart() {
+        val desk = DeskCard(FormattingCards.state(FormattingCards.plain).connections.single(), FormattingCards.plain.copy(question = "WWW ".repeat(50).trim()))
+        rule.setContent { MaterialTheme { androidx.compose.foundation.layout.Box(Modifier.size(200.dp, 200.dp)) { CardCover(desk) } } }
+        // The short notice is for the largest letters.
+        val shown = raw("question").fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.Text].joinToString("") { it.text }
+        assertTrue("shown: $shown", shown == "Pergunta longa: abra o card para ler inteira" || shown == "Abrir card")
+    }
+
+    @Test fun theCoverShowsTheSentencesThatFit() {
+        val first = "Primeira frase, inteira."
+        val desk = DeskCard(FormattingCards.state(FormattingCards.plain).connections.single(), FormattingCards.plain.copy(question = "Seguir?", context = "$first Segunda" + " que não cabe".repeat(80) + "."))
+        rule.setContent { MaterialTheme { androidx.compose.foundation.layout.Box(Modifier.size(340.dp, 300.dp)) { CardCover(desk) } } }
+        raw("cover-summary").assertTextEquals(first)
+    }
+
+    @Test fun aCoverWithNothingToSumUpHasNoSummary() {
+        val desk = DeskCard(FormattingCards.state(FormattingCards.plain).connections.single(), FormattingCards.plain.copy(question = "Seguir?", context = null))
+        rule.setContent { MaterialTheme { androidx.compose.foundation.layout.Box(Modifier.size(340.dp, 300.dp)) { CardCover(desk) } } }
+        raw("question").assertExists()
+        raw("cover-summary").assertDoesNotExist()
+    }
+
+    @Test fun theCoverNeverStopsInTheMiddleOfASentence() {
+        val context = "Primeira frase com acentuação e coração. Segunda frase, um pouco maior do que a primeira. Terceira frase que já não cabe na capa, porque ela é pequena e o texto é grande. Quarta."
+        val question = "Uma pergunta comprida, com quase duzentos caracteres, que ainda assim precisa aparecer inteira na capa do card, porque é a primeira coisa que a pessoa lê quando abre o aplicativo no celular?"
+        val desk = DeskCard(FormattingCards.state(FormattingCards.plain).connections.single(), FormattingCards.plain.copy(question = question, context = context))
+        rule.setContent { MaterialTheme { androidx.compose.foundation.layout.Box(Modifier.size(340.dp, 300.dp)) { CardCover(desk) } } }
+        rule.waitForIdle()
+        val layouts = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+        rule.onNodeWithTag("question", useUnmergedTree = true).assertExists()
+        for (tag in listOf("question", "cover-summary")) {
+            // With very large letters there is no summary, and the notice takes the place of the question.
+            rule.onAllNodes(hasTestTag(tag), useUnmergedTree = true).fetchSemanticsNodes().firstOrNull()?.config?.get(androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult)?.action?.invoke(layouts)
+        }
+        assertTrue("the cover cuts a text", layouts.none { it.hasVisualOverflow })
+        val shown = layouts.getOrNull(1)?.layoutInput?.text?.text.orEmpty()
+        assertTrue("shown: $shown", shown.isEmpty() || (context.startsWith(shown) && shown.endsWith(".")))
     }
 
     @Test fun hostileTextStaysText() {

@@ -102,9 +102,16 @@ A card, new or changed, always complete. The app keeps the highest
 - `kind`: `choice` (2 to 5 options), `yes_no` (exactly two options),
   `open` (free text, no options), `read` (read `link`, then answer; options
   optional).
-- Limits the client keeps: `question` ≤ 200 characters, `context` ≤ 700,
-  option `label` ≤ 120, `consequence` ≤ 300, answer text ≤ 4000,
-  context `reply` ≤ 700.
+- Limits the client keeps: `question` ≤ 200 characters, `context` ≤ 4000,
+  option `label` ≤ 300, `consequence` ≤ 1000, answer text ≤ 4000,
+  context `reply` ≤ 700. Texts arrive whole: a client that must shorten one
+  drops whole sentences or items, never part of a word. Whoever writes a card
+  by hand should stay near 700 for `context`, 120 for `label` and 300 for
+  `consequence`: a card is read in seconds. (Until December 2026 these were
+  the limits; an older app shows the longer texts too.)
+- `question` says what is being decided. The name of the task or the artifact
+  goes in `origin` only: the app leaves it out of the origin when the question
+  has it.
 - `link.protected`: the URL needs the person signed in to the client. The
   app opens it in the browser, where the person's session with the client
   applies (the full page: an OpenPoet artifact with its frame, questions and
@@ -128,8 +135,8 @@ A card, new or changed, always complete. The app keeps the highest
   optional: `system` (the platform behind the agent), `project`, `session`
   (its title), `task`, `artifact` (its title), `label` (an origin line the
   client's platform derives) and `url` (opens the origin in the browser). The
-  app shows "<agent> pergunta" or the project first, the rest on a second
-  line. A card without `origin` falls back to `front`, then `owner`, then the
+  app shows "<agent> pergunta" or the project first, the rest at the end of
+  the opened card. A card without `origin` falls back to `front`, then `owner`, then the
   client's name; the app never shows an id. A change of origin may arrive at
   the same `version`: the app takes it.
 - `owner`: a display name (the agent, or the project), never an id.
@@ -154,10 +161,14 @@ not draw the marks shows them as typed.
   character: put text with a doubtful `*` in a code span. The app may draw
   `snake_case` and `CONSTANT_CASE` names (with their `=value`) as code.
 - An item may end in a labelled note, an arrow, up to a few words and a colon:
-  `- Which color? → recommended: Blue`. The app sets the note apart.
+  `- Which color? → recommended: Blue`. The app sets the note apart. A line that
+  is only a note (`→ recommended: Blue`) is said of the question itself.
+- The app may break a long paragraph between sentences, and shows on the cover
+  as many whole sentences of `context` as fit, those of an item included: put what matters first.
+  Text inside one pair of bold or italic marks, code, brackets or quotes stays together.
 - Everything else is shown as the characters sent: HTML, images, headings,
-  tables, other URL schemes, a URL with a `user@` part. A link whose label reads as
-  another site's address shows the real host after it. The app drops control
+  tables, other URL schemes, a URL with a `user@` part. A link whose label has
+  another site's address in it (a domain or an IP) shows the real host after it. The app drops control
   and text-direction override characters.
 - The limits above count the characters sent, marks included. The person's own
   texts (answers, context requests) are never interpreted.

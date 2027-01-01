@@ -26,6 +26,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
+import androidx.test.uiautomator.StaleObjectException
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.Until
 import deciqueue.v1.Card
@@ -96,7 +97,8 @@ class WritingTest {
             // The test clock only moves when asked: without this the app never gets to react.
             rule.waitForIdle()
             // "System UI isn't responding", on an emulator short of CPU, covers the app and takes the focus.
-            device.findObject(By.res("android:id/aerr_wait"))?.click()
+            // It may leave by itself between being found and being touched.
+            try { device.findObject(By.res("android:id/aerr_wait"))?.click() } catch (_: StaleObjectException) {}
             Thread.sleep(200)
         }
         if (last <= 0) shot("sem-teclado")

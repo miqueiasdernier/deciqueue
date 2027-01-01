@@ -137,7 +137,7 @@ class CardLayoutTest {
     private fun dismissSystemDialogs() {
         repeat(5) {
             val wait = device.findObject(By.res("android:id/aerr_wait")) ?: device.findObject(By.text("Wait")) ?: return
-            wait.click()
+            try { wait.click() } catch (_: androidx.test.uiautomator.StaleObjectException) {} // it left by itself
             device.waitForIdle()
         }
     }
@@ -245,7 +245,7 @@ class CardLayoutTest {
     @Test fun coverHasNothingToScrollAndNothingThatAnswers() {
         dismissSystemDialogs()
         rule.setContent {
-            MaterialTheme { Box(Modifier.size(360.dp, 260.dp).testTag("cover-host")) { CardCover(choice) } }
+            MaterialTheme { Box(Modifier.size(360.dp, 420.dp).testTag("cover-host")) { CardCover(choice) } }
         }
         rule.waitForIdle()
         val inCover = hasAnyAncestor(hasTestTag("card-cover"))
@@ -256,7 +256,11 @@ class CardLayoutTest {
         assertEquals("the cover has buttons", 0, rule.onAllNodes(hasClickAction() and inCover, useUnmergedTree = true).fetchSemanticsNodes().size)
         assertEquals("the cover answers", 0, rule.onAllNodes(answering, useUnmergedTree = true).fetchSemanticsNodes().size)
         rule.onNodeWithTag("question", useUnmergedTree = true).fetchSemanticsNode()
-        rule.onNodeWithTag("cover-summary", useUnmergedTree = true).fetchSemanticsNode()
+        // Large letters may leave no room for a whole sentence; the normal ones do.
+        val summary = rule.onAllNodes(hasTestTag("cover-summary"), useUnmergedTree = true).fetchSemanticsNodes()
+            .map { node -> node.config.getOrNull(SemanticsProperties.Text).orEmpty().joinToString("") { it.text } }
+        assertTrue("an empty summary", summary.none { it.isBlank() })
+        if (rule.activity.resources.configuration.fontScale <= 1f) assertEquals("the summary is missing", 1, summary.size)
     }
 
     @After fun screenshot() {

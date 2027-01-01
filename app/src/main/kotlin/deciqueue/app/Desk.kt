@@ -5,6 +5,7 @@ import androidx.compose.runtime.MutableState
 import deciqueue.v1.DeckFilter
 import deciqueue.v1.Decks
 import deciqueue.v1.Origins
+import deciqueue.v1.OriginLines
 import deciqueue.v1.RichText
 import java.time.Instant
 import android.os.Build
@@ -33,6 +34,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -56,10 +58,11 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -83,7 +86,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -104,13 +106,18 @@ import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
-import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import deciqueue.v1.AppConnection
+import deciqueue.v1.CardOption
 import deciqueue.v1.Actions
 import deciqueue.v1.ConnectionStatus
 import deciqueue.v1.Kinds
@@ -453,12 +460,13 @@ private fun Band(c: DeskCard, peek: Boolean = false) {
 }
 
 @Composable
-private fun Footer(c: DeskCard) {
+private fun Footer(c: DeskCard, origin: OriginLines) {
     val card = c.card
     // A gap always separates the two: a long origin is cut short, never glued
     // to the kind ("…(Google próprio)escolha").
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(listOfNotNull(c.connection.clientName, card.front).joinToString(" · "),
+        // Not what the first line of the cover already says ([origin]).
+        Text(listOfNotNull(Origins.name(c.connection.clientName), Origins.front(card)).distinct().filter { it != origin.head && it != origin.short }.joinToString(" · "),
             Modifier.weight(1f).testTag("footer-source"), style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Text(kindText(card.kind) + if (card.overdue) " · atrasado" else "", Modifier.testTag("footer-kind"),
@@ -474,32 +482,63 @@ private fun Footer(c: DeskCard) {
 @Composable
 internal fun CardCover(c: DeskCard) {
     val card = c.card
+    val origin = Origins.of(card, c.connection.clientName)
     Column(Modifier.fillMaxSize().testTag("card-cover")) {
         Band(c)
         // The footer takes its height first; a long question or a large font shortens what is above
         // it (a small screen with font 1.3 used to leave the footer no height at all).
         Column(Modifier.weight(1f).fillMaxWidth().padding(start = 16.dp, top = 16.dp, end = 16.dp)) {
-            // Who asks, before the question: filled by the client from its records (§4.2 origin).
-            val origin = Origins.of(card, c.connection.clientName)
-            Text(origin.head, Modifier.testTag("origin"), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold,
+            // Who asks, in one line: filled by the client from its records (§4.2 origin). The rest of it is in the opened card.
+            Text(origin.head, Modifier.testTag("origin"), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            origin.detail?.let {
-                Text(it, Modifier.testTag("origin-detail"), style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
             Spacer(Modifier.height(4.dp))
-            Text(inlineText(card.question), Modifier.testTag("question"),
-                style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold,
-                maxLines = 3, overflow = TextOverflow.Ellipsis)
-            card.context?.let {
-                val style = MaterialTheme.typography.bodyMedium
-                // Whole lines or nothing: never the top half of one.
-                Text(summaryText(it), Modifier.weight(1f, fill = false).padding(top = 8.dp)
-                    .drawWithContent { if (size.height >= style.lineHeight.toPx() * 0.9f) drawContent() }.testTag("cover-summary"), style = style,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 3, overflow = TextOverflow.Ellipsis)
-            }
+            BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) { CoverText(card.question, card.context.orEmpty(), maxWidth, maxHeight) }
         }
-        Box(Modifier.padding(start = 16.dp, top = 4.dp, end = 16.dp, bottom = 16.dp)) { Footer(c) }
+        Box(Modifier.padding(start = 16.dp, top = 4.dp, end = 16.dp, bottom = 16.dp)) { Footer(c, origin) }
+    }
+}
+
+/**
+ * The question and the start of the context, sized to be read whole: a longer
+ * question gets smaller letters, and the summary stops after the last sentence
+ * or item that fits. A question no size can fit is not shown in part: the
+ * cover says to open the card.
+ */
+@Composable
+private fun CoverText(question: String, summary: String, width: Dp, height: Dp) {
+    val type = MaterialTheme.typography
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    val limits = with(density) { Constraints(maxWidth = width.roundToPx()) }
+    val room = with(density) { height.toPx() }
+    val title = inlineText(question)
+    val styles = listOf(type.headlineSmall to 3, type.titleLarge to 4, type.titleMedium to 6, type.bodyMedium to 9, type.bodySmall to Int.MAX_VALUE)
+        .map { (style, lines) -> style.copy(fontWeight = FontWeight.Bold) to lines }
+    val fits = remember(title, styles, limits, room, density) {
+        styles.firstNotNullOfOrNull { (style, lines) ->
+            val m = measurer.measure(title, style, constraints = limits)
+            (style to m.size.height.toFloat()).takeIf { m.lineCount <= lines && m.size.height <= room }
+        }
+    }
+    if (fits == null) {
+        val notice = type.bodyMedium.copy(fontWeight = FontWeight.Bold)
+        val whole = "Pergunta longa: abra o card para ler inteira"
+        Text(if (measurer.measure(whole, notice, constraints = limits).size.height <= room) whole else "Abrir card", Modifier.testTag("question"), style = notice)
+        return
+    }
+    val (style, used) = fits
+    val body = type.bodyMedium
+    val gap = 8.dp
+    val openings = remember(summary) { RichText.openings(summary) }
+    val left = room - used - with(density) { gap.toPx() }
+    val shown = remember(openings, left, limits, body, density) {
+        // Texts are short (contract §4.2) and the first that does not fit ends the search.
+        openings.takeWhile { left > 0 && measurer.measure(summaryString(it), body, constraints = limits).size.height <= left }.lastOrNull().orEmpty()
+    }
+    Column {
+        Text(title, Modifier.testTag("question"), style = style)
+        if (shown.isNotEmpty()) Text(summaryText(shown), Modifier.padding(top = gap).testTag("cover-summary"), style = body,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
@@ -635,31 +674,29 @@ private fun CardDetails(c: DeskCard, actions: DetailsActions, leave: (() -> Unit
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         val origin = Origins.of(card, conn.clientName)
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            // The band above already has the reference and the urgency, and the origin below may be the front.
-            Text(listOfNotNull(card.front?.takeIf { it != origin.short }, kindText(card.kind), if (card.overdue) "atrasado" else null)
-                .joinToString(" · "), style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f).testTag("card-meta"))
+        // What to decide comes first; what follows it needs no heading.
+        Row(Modifier.fillMaxWidth()) {
+            Text(inlineText(card.question), Modifier.weight(1f).semantics { heading() }.testTag("details-question"), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
             if (conn.supports(Actions.DECLINE)) CardMenu(onDecline = { leave { actions.decline(c) } })
         }
-        // Who asks: the agent or the session, its project, task and artifact; the session opens in the browser.
-        Column(Modifier.fillMaxWidth().testTag("origin-block")) {
-            Text(origin.head, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-            origin.detail?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-            card.origin?.url?.let { url ->
-                TextButton(onClick = { openUrl(url) }, modifier = Modifier.testTag("open-origin"), contentPadding = PaddingValues(0.dp)) {
-                    Text("Abrir a sessão no ${conn.clientName ?: "cliente"}", style = MaterialTheme.typography.bodySmall)
-                }
-            }
-        }
-        Text(inlineText(card.question), Modifier.semantics { heading() }.testTag("details-question"), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-        card.context?.let { Section("Contexto") { RichTextView(it, "context", onLink = openUrl) } }
-        card.blocks?.let { Section("Bloqueia") { RichTextView(it, "blocks", onLink = openUrl) } }
-        card.authorizes?.let { Section("A resposta autoriza") { RichTextView(it, "authorizes", onLink = openUrl) } }
+        // Who asks and what kind of answer, in one small line: the band above has the reference and the
+        // urgency, and the rest of the origin is at the end of the card.
+        val meta = listOfNotNull(Origins.front(card)?.takeIf { it != origin.short }, kindText(card.kind), if (card.overdue) "atrasado" else null)
+        Text(buildAnnotatedString {
+            withStyle(SpanStyle(fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)) { append(origin.head) }
+            append(" · " + meta.joinToString(" · "))
+        }, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.testTag("card-meta"))
         card.contextRequest?.let { r ->
-            // The person's own words: shown as typed.
+            // The person's own words: shown as typed. The answer to them is why the card is back.
             Section("Você pediu") { Text(r.text, style = MaterialTheme.typography.bodyMedium) }
-            r.reply?.let { Section("Resposta") { RichTextView(it, "context-reply", onLink = openUrl) } }
+            r.reply.text()?.let { Section("Resposta") { RichTextView(it, "context-reply", onLink = openUrl) } }
         }
+        card.context.text()?.let {
+            if (card.contextRequest != null) Section("Contexto") { RichTextView(it, "context", onLink = openUrl) }
+            else Box(Modifier.padding(vertical = 4.dp)) { RichTextView(it, "context", onLink = openUrl) }
+        }
+        card.blocks.text()?.let { Section("Bloqueia") { RichTextView(it, "blocks", MaterialTheme.typography.bodySmall, onLink = openUrl) } }
+        card.authorizes.text()?.let { Section("A resposta autoriza") { RichTextView(it, "authorizes", MaterialTheme.typography.bodySmall, onLink = openUrl) } }
         card.link?.let { l ->
             // The link itself opens in the browser: for an OpenPoet artifact that is the full page,
             // with its frame, its questions and comments, in the browser's own session. A protected
@@ -674,30 +711,20 @@ private fun CardDetails(c: DeskCard, actions: DetailsActions, leave: (() -> Unit
             }
         }
         // The answers: every option is a button here (yes and no included); a card that takes text has the field.
-        if (card.kind == Kinds.YES_NO && card.options.size == 2) {
-            val no = card.options.firstOrNull { it.id == "no" } ?: card.options[1]
-            val yes = card.options.firstOrNull { it.id == "yes" } ?: card.options[0]
+        val answer = { o: CardOption -> leave { actions.answerOption(c, o.id) } }
+        // Side by side only while both are a word or two: what a yes or a no leads to is never left out.
+        if (card.kind == Kinds.YES_NO && card.options.size == 2 && card.options.all { it.consequence.text() == null && it.label.length <= 12 }) {
+            // Which one is the no is known only by the contract's ids; with others they stay as sent, with no icon.
+            val (a, b) = card.options
+            val no = when { a.id == "no" || b.id == "yes" -> a; b.id == "no" || a.id == "yes" -> b; else -> null }
+            val yes = when (no) { null -> null; a -> b; else -> a }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = { leave { actions.answerOption(c, no.id) } }, modifier = Modifier.weight(1f).testTag("option-${no.id}")) {
-                    Icon(Icons.Default.Close, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.size(6.dp)); Text(inlineText(no.label))
-                }
-                Button(onClick = { leave { actions.answerOption(c, yes.id) } }, modifier = Modifier.weight(1f).testTag("option-${yes.id}")) {
-                    Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.size(6.dp)); Text(inlineText(yes.label))
+                for (o in if (no != null && yes != null) listOf(no, yes) else card.options) {
+                    val icon = when { yes == null -> null; o === no -> Icons.Default.Close; else -> Icons.Default.Check }
+                    YesNoButton(o, icon, filled = o.recommended || (o === yes && no?.recommended != true), Modifier.weight(1f), answer)
                 }
             }
-        } else {
-            card.options.forEach { o ->
-                FilledTonalButton(onClick = { leave { actions.answerOption(c, o.id) } }, modifier = Modifier.fillMaxWidth().testTag("option-${o.id}")) {
-                    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(inlineText(o.label) + AnnotatedString(if (o.recommended) " · recomendada" else ""), fontWeight = FontWeight.SemiBold)
-                        // The whole button is one tap: its links are only text.
-                        o.consequence?.let { RichTextView(it, "consequence-${o.id}", MaterialTheme.typography.bodySmall) }
-                    }
-                }
-            }
-        }
+        } else card.options.forEach { OptionButton(it, answer) }
         // Free text is the default on every card (yes/no and choice included); a strict choice
         // (custom_answer false) only takes its options. The text goes as text, never as an option.
         if (card.takesText) {
@@ -723,11 +750,56 @@ private fun CardDetails(c: DeskCard, actions: DetailsActions, leave: (() -> Unit
             DraftEntry("context", "context-text", "O que falta para decidir?", drafts, contextKey, transcribe,
                 sendTag = "send-context", sendLabel = "Pedir", startFocused = true) { q, audio -> leave { actions.requestContext(c, q, audio) } }
         }
+        // Where the card comes from, for whoever wants to look: its task, session and artifact, and a way there.
+        if (origin.detail != null || card.origin?.url != null) Column(Modifier.fillMaxWidth().testTag("origin-block")) {
+            HorizontalDivider(Modifier.padding(vertical = 4.dp))
+            origin.detail?.let { Text(it, Modifier.testTag("origin-detail"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            card.origin?.url?.let { url ->
+                TextButton(onClick = { openUrl(url) }, modifier = Modifier.testTag("open-origin"), contentPadding = PaddingValues(0.dp)) {
+                    Text("Abrir a sessão no ${Origins.name(conn.clientName) ?: "cliente"}", style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             TextButton(onClick = onClose, modifier = Modifier.testTag("close-details")) { Text("Fechar") }
             actions.backToDesk?.let { back -> TextButton(onClick = { onClose(); back() }, modifier = Modifier.testTag("back-to-desk")) { Text("Voltar à mesa") } }
         }
     }
+}
+
+/** A field worth drawing, or null: a client may send it empty. */
+private fun String?.text() = this?.takeIf { it.isNotBlank() }
+
+/** One option: what it is and what it leads to. The recommended one says so and is the only filled button. */
+@Composable
+private fun OptionButton(o: CardOption, onAnswer: (CardOption) -> Unit) {
+    val colors = if (o.recommended) ButtonDefaults.buttonColors() else ButtonDefaults.filledTonalButtonColors()
+    Button(onClick = { onAnswer(o) }, colors = colors, shape = RoundedCornerShape(16.dp),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp), modifier = Modifier.fillMaxWidth().testTag("option-${o.id}")) {
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            if (o.recommended) Text("✓ Recomendada", style = MaterialTheme.typography.labelSmall)
+            Text(inlineText(o.label), style = MaterialTheme.typography.titleSmall)
+            // The whole button is one tap: its links are only text.
+            o.consequence.text()?.let { RichTextView(it, "consequence-${o.id}", MaterialTheme.typography.bodySmall) }
+        }
+    }
+}
+
+@Composable
+private fun YesNoButton(o: CardOption, icon: ImageVector?, filled: Boolean, modifier: Modifier, onAnswer: (CardOption) -> Unit) {
+    val content: @Composable RowScope.() -> Unit = {
+        if (icon != null) {
+            Icon(icon, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.size(6.dp))
+        }
+        Column {
+            Text(inlineText(o.label))
+            if (o.recommended) Text("Recomendada", style = MaterialTheme.typography.labelSmall)
+        }
+    }
+    val tagged = modifier.testTag("option-${o.id}")
+    if (filled) Button(onClick = { onAnswer(o) }, modifier = tagged, content = content)
+    else OutlinedButton(onClick = { onAnswer(o) }, modifier = tagged, content = content)
 }
 
 /**
